@@ -12,7 +12,7 @@ interface Props {
   onRestart(): void;
   onStop(): void;
   onProbeGoogle(): void;
-  onNavigateTab(tab: 'app' | 'accounts' | 'processes' | 'network' | 'sandbox' | 'extensions' | 'logs'): void;
+  onNavigateTab(tab: 'app' | 'accounts' | 'processes' | 'network' | 'sandbox' | 'extensions'): void;
 }
 
 const PRESET_TITLES: Record<string, string> = {

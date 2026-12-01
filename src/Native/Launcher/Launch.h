@@ -8,6 +8,8 @@ struct LaunchOptions {
     std::wstring dataDir;
     std::wstring configPath;
     bool unrestrictedSandbox = true;
+    std::wstring proxyServer;
+    std::wstring proxyBypassList;
 };
 
 DWORD LaunchClient(const LaunchOptions& options, DWORD& pid);

@@ -29,7 +29,6 @@ export function NetworkPage({
   onProbeGoogle
 }: Props) {
   const cfg = state.proxyConfig;
-  const portsText = cfg.proxy_rules.allowed_ports.length > 0 ? cfg.proxy_rules.allowed_ports.join(', ') : '全部';
 
   return (
     <div className="page-wrap">
@@ -56,31 +55,25 @@ export function NetworkPage({
         }
       />
 
-      <SectionBlock title="代理与路由">
+      <SectionBlock title="精确代理（Electron + 后端）">
         <SwitchRow
-          label="启用透明代理"
+          label="启用精确代理"
           checked={cfg.proxy.enabled}
           disabled={!!busy}
           onChange={(enabled) => void onSaveConfig({ ...cfg, proxy: { ...cfg.proxy, enabled } })}
         />
 
         <DrillRow
-          label="节点与认证"
+          label="节点与协议"
           mono
-          summary={`${cfg.proxy.type.toUpperCase()} ${cfg.proxy.host}:${cfg.proxy.port}${cfg.proxy.username ? ' · 已认证' : ''}`}
+          summary={`${cfg.proxy.type.toUpperCase()} ${cfg.proxy.host}:${cfg.proxy.port}${cfg.proxy.type === 'socks5' ? ' · SOCKS5 自动兼容' : ''}`}
           onClick={() => onOpenSub('proxy-server')}
         />
 
         <DrillRow
-          label="路由与 DNS"
-          summary={`${cfg.proxy_rules.dns_mode === 'fake_ip' ? cfg.fake_ip.cidr : '直连 DNS'} · IPv6 ${cfg.proxy_rules.ipv6_mode} · 端口 ${portsText}`}
+          label="绕过与超时"
+          summary={`${cfg.proxy_rules.routing.use_default_private ? '绕过内网与回环' : '不绕过内网'} · 连接超时 ${cfg.timeout.connect}ms`}
           onClick={() => onOpenSub('proxy-routing')}
-        />
-
-        <DrillRow
-          label="子进程与日志级别"
-          summary={`${cfg.child_injection ? (cfg.child_injection_mode === 'all' ? '全部' : `过滤 ${cfg.target_processes.length} 项`) : '关闭'} · ${cfg.log_level.toUpperCase()}`}
-          onClick={() => onOpenSub('proxy-injection')}
         />
       </SectionBlock>
 

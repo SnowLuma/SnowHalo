@@ -37,7 +37,7 @@ export function ExtensionsPage({
   onSaveProxyConfig,
   onRefreshContexts
 }: Props) {
-  const ext = proxyConfig.extensions ?? { markdown_context_menu: true, context_display: true };
+  const ext = proxyConfig.extensions ?? { markdown_context_menu: true, context_display: true, hide_voice_buttons: true };
   const radius = 12;
   const circumference = 2 * Math.PI * radius;
 
@@ -68,6 +68,12 @@ export function ExtensionsPage({
           checked={ext.context_display}
           disabled={!!busy}
           onChange={(context_display) => updateExt({ context_display })}
+        />
+        <SwitchRow
+          label="隐藏输入框语音按钮"
+          checked={ext.hide_voice_buttons !== false}
+          disabled={!!busy}
+          onChange={(hide_voice_buttons) => updateExt({ hide_voice_buttons })}
         />
       </SectionBlock>
 

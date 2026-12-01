@@ -18,13 +18,9 @@ function formatResetTime(iso: string | null): { text: string; title: string } | 
   const hours = Math.floor((totalMins % 1440) / 60);
   const mins = totalMins % 60;
 
-  const pad = (n: number) => String(n).padStart(2, '0');
-  const clock = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
-  const dayClock = `${date.getMonth() + 1}/${date.getDate()} ${clock}`;
-
-  if (days > 0) return { text: `${days}天${hours}小时后 (${dayClock})`, title: fullTitle };
-  if (hours > 0) return { text: `${hours}小时${mins}分后 (${clock})`, title: fullTitle };
-  return { text: `${Math.max(1, mins)}分钟后 (${clock})`, title: fullTitle };
+  if (days > 0) return { text: `${days}天${hours}小时后`, title: fullTitle };
+  if (hours > 0) return { text: `${hours}小时${mins}分后`, title: fullTitle };
+  return { text: `${Math.max(1, mins)}分钟后`, title: fullTitle };
 }
 
 function classifyFamily(m: ModelQuotaInfo): 'gemini' | 'claude' | 'other' {
@@ -47,7 +43,7 @@ function fallbackPools(models: ModelQuotaInfo[]): QuotaPoolInfo[] {
       }
       continue;
     }
-    const title = fam === 'gemini' ? 'Gemini 模型池' : fam === 'claude' ? 'Claude / GPT 模型池' : m.displayName;
+    const title = fam === 'gemini' ? 'Gemini' : fam === 'claude' ? 'Claude / GPT' : m.displayName;
     groups.set(key, {
       poolId: key,
       displayName: title,
@@ -73,43 +69,73 @@ export function QuotaBars({ quota }: Props) {
 
   return (
     <div className="quota-pools">
-      {pools.map((pool) => (
-        <div className="quota-pool" key={pool.poolId}>
-          <div className="quota-pool-head">
-            <span className="quota-pool-title">{pool.displayName}</span>
-            {pool.modelsSummary && (
-              <span className="quota-pool-models" title={pool.modelNames.join('\n')}>
-                {pool.modelsSummary}
-              </span>
-            )}
-          </div>
-          <div className="quota-grid">
-            {pool.buckets.map((b) => {
-              const reset = formatResetTime(b.resetTime);
-              const pct = Math.max(0, Math.min(100, b.remainingPercent));
-              return (
-                <div className="quota-item" key={b.bucketId}>
-                  <div className="quota-label">
-                    <span title={b.label}>{b.label}</span>
-                    <span className="mono">{pct}%</span>
-                  </div>
-                  <div className="quota-track">
-                    <div
-                      className={`quota-fill ${pct <= 15 ? 'is-low' : ''}`}
-                      style={{ width: pct === 0 ? '0%' : `${Math.max(2, pct)}%` }}
-                    />
-                  </div>
+      {pools.map((pool) => {
+        const cleanTitle = pool.displayName.replace(/\s*模型池$/, '');
+        const modelsTip = pool.modelNames.length > 0 ? pool.modelNames.join('\n') : pool.modelsSummary;
+
+        if (pool.buckets.length === 1) {
+          const b = pool.buckets[0];
+          const reset = formatResetTime(b.resetTime);
+          const pct = Math.max(0, Math.min(100, b.remainingPercent));
+          const label = b.label && b.label !== '共享配额' ? `${cleanTitle} · ${b.label}` : cleanTitle;
+          return (
+            <div className="quota-pool" key={pool.poolId}>
+              <div className="quota-label">
+                <span className="quota-pool-title" title={modelsTip || label}>{label}</span>
+                <span className="quota-label-right">
                   {reset && (
-                    <div className="quota-reset" title={`重置时间：${reset.title}`}>
-                      重置：{reset.text}
-                    </div>
+                    <span className="quota-reset" title={`重置时间：${reset.title}`}>
+                      {reset.text}重置
+                    </span>
                   )}
-                </div>
-              );
-            })}
+                  <strong className="mono">{pct}%</strong>
+                </span>
+              </div>
+              <div className="quota-track">
+                <div
+                  className={`quota-fill ${pct <= 15 ? 'is-low' : ''}`}
+                  style={{ width: pct === 0 ? '0%' : `${Math.max(2, pct)}%` }}
+                />
+              </div>
+            </div>
+          );
+        }
+
+        return (
+          <div className="quota-pool" key={pool.poolId}>
+            <div className="quota-pool-head">
+              <span className="quota-pool-title" title={modelsTip}>{cleanTitle}</span>
+            </div>
+            <div className="quota-grid">
+              {pool.buckets.map((b) => {
+                const reset = formatResetTime(b.resetTime);
+                const pct = Math.max(0, Math.min(100, b.remainingPercent));
+                return (
+                  <div className="quota-item" key={b.bucketId}>
+                    <div className="quota-label">
+                      <span title={b.label}>{b.label}</span>
+                      <span className="quota-label-right">
+                        {reset && (
+                          <span className="quota-reset" title={`重置时间：${reset.title}`}>
+                            {reset.text}
+                          </span>
+                        )}
+                        <strong className="mono">{pct}%</strong>
+                      </span>
+                    </div>
+                    <div className="quota-track">
+                      <div
+                        className={`quota-fill ${pct <= 15 ? 'is-low' : ''}`}
+                        style={{ width: pct === 0 ? '0%' : `${Math.max(2, pct)}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }

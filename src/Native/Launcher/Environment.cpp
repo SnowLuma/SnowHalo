@@ -67,6 +67,19 @@ LaunchOptions BuildOptions(const fs::path& configOverride) {
     options.dataDir = dataDir;
     options.configPath = proxyConfigPath.wstring();
     options.unrestrictedSandbox = cfg.unrestrictedSandbox;
+    if (cfg.enabled && !cfg.host.empty() && cfg.port > 0) {
+        std::wstring hostW = SnowHalo::Utf8ToWide(cfg.host);
+        if (hostW.find(L':') != std::wstring::npos && hostW.front() != L'[') {
+            hostW = L"[" + hostW + L"]";
+        }
+        std::wstring scheme = (cfg.type == "socks5") ? L"socks5://" : L"http://";
+        options.proxyServer = scheme + hostW + L":" + std::to_wstring(cfg.port);
+        std::wstring bypass = L"<local>;localhost;127.0.0.1;[::1]";
+        if (cfg.bypassPrivate) {
+            bypass += L";10.0.0.0/8;172.16.0.0/12;192.168.0.0/16;169.254.0.0/16";
+        }
+        options.proxyBypassList = std::move(bypass);
+    }
     return options;
 }
 } // namespace

@@ -15,36 +15,17 @@ struct ProxyConfig {
     std::string type = "socks5";
     std::string host = "127.0.0.1";
     uint16_t port = 7890;
-    std::string username;
-    std::string password;
-
-    bool fakeIpEnabled = true;
-    std::string fakeIpCidr = "198.18.0.0/15";
 
     int connectTimeoutMs = 5000;
     int sendTimeoutMs = 5000;
     int recvTimeoutMs = 5000;
 
-    bool childInjectionEnabled = true;
-    std::string childInjectionMode = "filtered";
-    std::vector<std::string> targetProcesses{
-        "Antigravity.exe", "language_server.exe", "language_server_windows", "node.exe", "agy.exe"
-    };
-    std::vector<std::string> excludeProcesses{
-        "crashpad_handler.exe", "conhost.exe", "WerFault.exe"
-    };
-
-    std::vector<uint16_t> allowedPorts{80, 443};
     bool bypassPrivate = true;
-    std::string ipv6Mode = "proxy";
-    std::string dnsMode = "fake_ip";
-    std::string udpMode = "auto";
 
-    std::string logLevel = "info";
-    bool trafficLogging = false;
     bool unrestrictedSandbox = true;
     bool markdownContextMenu = true;
     bool contextDisplay = true;
+    bool hideVoiceButtons = true;
 };
 
 inline std::wstring Utf8ToWide(const std::string& s) {
@@ -109,13 +90,6 @@ inline ProxyConfig LoadProxyConfig(const std::wstring& path = GetDefaultProxyCon
         cfg.host = p->Str("host", cfg.host);
         int port = p->Int("port", cfg.port);
         if (port > 0 && port <= 65535) cfg.port = static_cast<uint16_t>(port);
-        cfg.username = p->Str("username", "");
-        cfg.password = p->Str("password", "");
-    }
-
-    if (auto f = root.Get("fake_ip"); f && f->kind == Json::Kind::Object) {
-        cfg.fakeIpEnabled = f->Bool("enabled", cfg.fakeIpEnabled);
-        cfg.fakeIpCidr = f->Str("cidr", cfg.fakeIpCidr);
     }
 
     if (auto t = root.Get("timeout"); t && t->kind == Json::Kind::Object) {
@@ -124,45 +98,17 @@ inline ProxyConfig LoadProxyConfig(const std::wstring& path = GetDefaultProxyCon
         cfg.recvTimeoutMs = (std::max)(500, t->Int("recv", cfg.recvTimeoutMs));
     }
 
-    cfg.childInjectionEnabled = root.Bool("child_injection", cfg.childInjectionEnabled);
-    cfg.childInjectionMode = ToLowerAscii(root.Str("child_injection_mode", cfg.childInjectionMode));
-    if (auto tp = root.Get("target_processes"); tp && tp->kind == Json::Kind::Array) {
-        cfg.targetProcesses.clear();
-        for (const auto& item : tp->arrVal) {
-            if (item.kind == Json::Kind::String && !item.strVal.empty())
-                cfg.targetProcesses.push_back(item.strVal);
-        }
-    }
-    if (auto ep = root.Get("child_injection_exclude"); ep && ep->kind == Json::Kind::Array) {
-        cfg.excludeProcesses.clear();
-        for (const auto& item : ep->arrVal) {
-            if (item.kind == Json::Kind::String && !item.strVal.empty())
-                cfg.excludeProcesses.push_back(item.strVal);
-        }
-    }
-
     if (auto r = root.Get("proxy_rules"); r && r->kind == Json::Kind::Object) {
-        if (auto ap = r->Get("allowed_ports"); ap && ap->kind == Json::Kind::Array) {
-            cfg.allowedPorts.clear();
-            for (const auto& item : ap->arrVal) {
-                if (item.kind == Json::Kind::Number && item.numVal > 0 && item.numVal <= 65535)
-                    cfg.allowedPorts.push_back(static_cast<uint16_t>(item.numVal));
-            }
-        }
         if (auto rt = r->Get("routing"); rt && rt->kind == Json::Kind::Object) {
             cfg.bypassPrivate = rt->Bool("use_default_private", cfg.bypassPrivate);
         }
-        cfg.ipv6Mode = ToLowerAscii(r->Str("ipv6_mode", cfg.ipv6Mode));
-        cfg.dnsMode = ToLowerAscii(r->Str("dns_mode", cfg.dnsMode));
-        cfg.udpMode = ToLowerAscii(r->Str("udp_mode", cfg.udpMode));
     }
 
-    cfg.logLevel = ToLowerAscii(root.Str("log_level", cfg.logLevel));
-    cfg.trafficLogging = root.Bool("traffic_logging", cfg.trafficLogging);
     cfg.unrestrictedSandbox = root.Bool("unrestricted_sandbox", cfg.unrestrictedSandbox);
     if (auto ext = root.Get("extensions"); ext && ext->kind == Json::Kind::Object) {
         cfg.markdownContextMenu = ext->Bool("markdown_context_menu", cfg.markdownContextMenu);
         cfg.contextDisplay = ext->Bool("context_display", cfg.contextDisplay);
+        cfg.hideVoiceButtons = ext->Bool("hide_voice_buttons", cfg.hideVoiceButtons);
     }
     return cfg;
 }

@@ -73,6 +73,12 @@ DWORD LaunchClient(const LaunchOptions& options, DWORD& pid) {
     if (options.unrestrictedSandbox) {
         command += L" --no-sandbox --disable-features=NetworkServiceSandbox";
     }
+    if (!options.proxyServer.empty()) {
+        command += L" --proxy-server=" + Quote(options.proxyServer);
+        if (!options.proxyBypassList.empty()) {
+            command += L" --proxy-bypass-list=" + Quote(options.proxyBypassList);
+        }
+    }
 
     STARTUPINFOW si{sizeof(si)};
     PROCESS_INFORMATION process{};

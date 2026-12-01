@@ -3,7 +3,6 @@ import { send, subscribe, windowAction } from './bridge';
 import { AccountsPage } from './components/AccountsPage';
 import { AppTab } from './components/AppTab';
 import { ExtensionsPage } from './components/ExtensionsPage';
-import { LogsPage } from './components/LogsPage';
 import { NetworkPage } from './components/NetworkPage';
 import { OverviewPage } from './components/OverviewPage';
 import { PreferencesPage } from './components/PreferencesPage';
@@ -30,7 +29,7 @@ import type {
 } from './model';
 import { useOperations } from './operations';
 
-type Tab = 'overview' | 'app' | 'accounts' | 'processes' | 'network' | 'sandbox' | 'extensions' | 'logs';
+type Tab = 'overview' | 'app' | 'accounts' | 'processes' | 'network' | 'sandbox' | 'extensions';
 const PROTOCOL_TABS: Record<string, Tab> = {
   app: 'app',
   accounts: 'accounts',
@@ -38,8 +37,7 @@ const PROTOCOL_TABS: Record<string, Tab> = {
   network: 'network',
   proxy: 'network',
   sandbox: 'sandbox',
-  extensions: 'extensions',
-  logs: 'logs'
+  extensions: 'extensions'
 };
 
 type SubRoute =
@@ -58,7 +56,6 @@ export function App() {
   const [toast, setToast] = useState<{ message: string; error?: boolean } | null>(null);
   const [diag, setDiag] = useState<GoogleAvailabilityResult | null>(null);
   const [proxyProbe, setProxyProbe] = useState<ProxyProbeResult | null>(null);
-  const [logs, setLogs] = useState<string[]>([]);
   const [update, setUpdate] = useState<UpdateRelease | null | undefined>(undefined);
   const [updatePercent, setUpdatePercent] = useState(0);
 
@@ -273,17 +270,6 @@ export function App() {
     });
   }
 
-  const refreshLogs = async () => {
-    setLogs(await send<string[]>('read-logs'));
-  };
-
-  const clearLogs = async () => {
-    await run('clear-logs', async () => {
-      setLogs(await send<string[]>('clear-logs'));
-      setToast({ message: '已清空代理日志。' });
-    });
-  };
-
   const refreshContexts = async () => {
     await run('refresh-contexts', async () => {
       const recentContexts = await send<ConversationContextInfo[]>('refresh-contexts');
@@ -369,8 +355,7 @@ export function App() {
                     ['processes', '进程'],
                     ['network', '网络'],
                     ['sandbox', '沙箱'],
-                    ['extensions', '扩展'],
-                    ['logs', '日志']
+                    ['extensions', '扩展']
                   ] as const
                 ).map(([id, title]) => (
                   <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)}>
@@ -380,7 +365,7 @@ export function App() {
               </div>
             </nav>
 
-            <div className={`tab-scroll ${tab === 'logs' ? 'is-logs' : ''}`}>
+            <div className="tab-scroll">
               {tab === 'overview' && (
                 <section key="overview" role="tabpanel" className="tab-panel">
                   <OverviewPage
@@ -519,22 +504,11 @@ export function App() {
                   />
                 </section>
               )}
-
-              {tab === 'logs' && (
-                <section key="logs" role="tabpanel" className="tab-panel is-full">
-                  <LogsPage
-                    logs={logs}
-                    busy={busy}
-                    onRefresh={refreshLogs}
-                    onClear={clearLogs}
-                  />
-                </section>
-              )}
             </div>
           </div>
         )}
 
-        {state && !settingsOpen && (subRoute?.kind === 'proxy-server' || subRoute?.kind === 'proxy-routing' || subRoute?.kind === 'proxy-injection') && (
+        {state && !settingsOpen && (subRoute?.kind === 'proxy-server' || subRoute?.kind === 'proxy-routing') && (
           <ProxyConfigSubPage
             kind={subRoute.kind}
             config={state.proxyConfig}
@@ -649,7 +623,7 @@ export function App() {
           <div className="modal-backdrop" role="presentation">
             <div className="modal-dialog" role="dialog" aria-modal="true">
               <h2>创建桌面快捷方式</h2>
-              <p>是否在桌面创建带透明代理与无限制沙盒的 Antigravity 快捷方式？</p>
+              <p>是否在桌面创建带精确代理与无限制沙盒的 Antigravity 快捷方式？</p>
               <div className="modal-actions">
                 <ActionButton
                   disabled={!!busy}

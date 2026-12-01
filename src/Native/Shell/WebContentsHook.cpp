@@ -1,9 +1,7 @@
 #include "WebContentsHook.h"
 #include "../Common/ProxyConfig.h"
-#include "../Common/ProxyLogger.h"
 #include <filesystem>
 #include <fstream>
-#include <mutex>
 #include <string>
 
 namespace fs = std::filesystem;
@@ -64,7 +62,6 @@ struct RuntimeApi {
 };
 
 constexpr UINT_PTR TimerId = 0x53485743; // "SHWC"
-std::mutex g_mutex;
 RuntimeApi g_api;
 bool g_apiLoaded = false;
 bool g_installed = false;
@@ -72,6 +69,7 @@ HWND g_targetWindow = nullptr;
 volatile LONG g_timerPending = 0;
 volatile LONG g_markdownMenuEnabled = 1;
 volatile LONG g_contextDisplayEnabled = 1;
+volatile LONG g_hideVoiceButtons = 1;
 volatile LONG g_syncPending = 0;
 
 std::string JsonEscape(const std::string& input) {
@@ -107,21 +105,12 @@ fs::path ResolveShellAssetsDir() {
 
 bool LoadExternalHookScript(std::string& outScript) {
     fs::path assetsDir = ResolveShellAssetsDir();
-    if (assetsDir.empty()) {
-        ProxyLogger::Error("WebContentsHook failed to resolve SnowHaloShell.dll module directory.");
-        return false;
-    }
+    if (assetsDir.empty()) return false;
     fs::path mainHookPath = assetsDir / L"main-hook.js";
     std::ifstream in(mainHookPath, std::ios::binary);
-    if (!in) {
-        ProxyLogger::Error("WebContentsHook missing external asset: " + SnowHalo::WideToUtf8(mainHookPath.wstring()));
-        return false;
-    }
+    if (!in) return false;
     std::string body((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    if (body.empty()) {
-        ProxyLogger::Error("WebContentsHook read empty main-hook.js.");
-        return false;
-    }
+    if (body.empty()) return false;
     outScript = "globalThis.__snowhaloAssetsDir = " + JsonEscape(SnowHalo::WideToUtf8(assetsDir.wstring())) + ";\n" + body;
     return true;
 }
@@ -134,12 +123,15 @@ void OnUvAsync(void* handle) {
     bool syncOnly = InterlockedExchange(&g_syncPending, 0) != 0;
     bool mdEnabled = InterlockedCompareExchange(&g_markdownMenuEnabled, 0, 0) != 0;
     bool ctxEnabled = InterlockedCompareExchange(&g_contextDisplayEnabled, 0, 0) != 0;
+    bool hideVoice = InterlockedCompareExchange(&g_hideVoiceButtons, 0, 0) != 0;
 
     std::string script;
     if (syncOnly) {
         script = std::string("(() => { globalThis.__snowhaloMarkdownMenu = ") + (mdEnabled ? "true" : "false") +
             "; globalThis.__snowhaloContextDisplay = " + (ctxEnabled ? "true" : "false") +
-            "; if (globalThis.__snowhaloPushState) globalThis.__snowhaloPushState(); })();";
+            "; globalThis.__snowhaloHideVoice = " + (hideVoice ? "true" : "false") +
+            "; if (globalThis.__snowhaloPushState) globalThis.__snowhaloPushState();" +
+            " if (globalThis.__snowhaloApplyProxy) globalThis.__snowhaloApplyProxy(); })();";
     } else if (!LoadExternalHookScript(script)) {
         g_api.close(handle, OnClosed);
         return;
@@ -189,35 +181,29 @@ void CALLBACK OnUiThread(HWND window, UINT, UINT_PTR timer, DWORD) {
 
     if (!g_apiLoaded) {
         g_apiLoaded = g_api.Load(GetModuleHandleW(nullptr));
-        if (g_apiLoaded) {
-            ProxyLogger::Info("WebContentsHook loaded V8/libuv symbols from Antigravity.exe.");
-        }
     }
     EnqueueUvWork(false);
 }
 
 } // namespace
 
-void SyncConfig(bool markdownMenuEnabled, bool contextDisplayEnabled) {
+void SyncConfig(bool markdownMenuEnabled, bool contextDisplayEnabled, bool hideVoiceButtons) {
     InterlockedExchange(&g_markdownMenuEnabled, markdownMenuEnabled ? 1 : 0);
     InterlockedExchange(&g_contextDisplayEnabled, contextDisplayEnabled ? 1 : 0);
+    InterlockedExchange(&g_hideVoiceButtons, hideVoiceButtons ? 1 : 0);
     EnqueueUvWork(true);
 }
 
 void Install(HWND mainWindow) {
     if (!mainWindow || !IsWindow(mainWindow)) return;
-    {
-        std::lock_guard lock(g_mutex);
-        if (g_installed && g_targetWindow == mainWindow) return;
-        g_targetWindow = mainWindow;
-        g_installed = true;
-    }
+    if (g_installed && g_targetWindow == mainWindow) return;
+    g_targetWindow = mainWindow;
+    g_installed = true;
     InterlockedExchange(&g_timerPending, 1);
     SetTimer(mainWindow, TimerId, 60, OnUiThread);
 }
 
 void Reset() {
-    std::lock_guard lock(g_mutex);
     if (g_targetWindow && IsWindow(g_targetWindow)) {
         KillTimer(g_targetWindow, TimerId);
     }

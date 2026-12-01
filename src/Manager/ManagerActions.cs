@@ -83,11 +83,6 @@ internal sealed class ManagerActions(
                 var cfgForCheck = proxyStore.Read();
                 var token = await accountManager.ResolveFreshAccessTokenAsync(cfgForCheck.Proxy);
                 return await ProxyDiagnostics.CheckGoogleAvailabilityAsync(cfgForCheck.Proxy, token);
-            case "read-logs":
-                return ProxyDiagnostics.ReadLogTail(dataDirectory);
-            case "clear-logs":
-                ProxyDiagnostics.ClearLogs(dataDirectory);
-                return Array.Empty<string>();
 
             // Account management
             case "capture-account":

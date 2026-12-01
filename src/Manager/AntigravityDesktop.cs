@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
@@ -22,19 +23,17 @@ internal static class AntigravityDesktop
     private const uint WmCopyData = 0x004A;
     private static readonly IntPtr ShellUpdateTag = new(0x53485550); // "SHUP"
     private sealed record CachedProcMeta(string BaseName, string Role, bool Injected, int Probes);
-    private static readonly object MetaCacheLock = new();
-    private static readonly Dictionary<int, CachedProcMeta> ProcMetaCache = [];
+    private static readonly ConcurrentDictionary<int, CachedProcMeta> ProcMetaCache = new();
     private static string? _cachedAutoExe;
     private static long _cachedAutoExeTick;
 
     public static string? FindExecutable()
     {
         long now = Environment.TickCount64;
-        lock (MetaCacheLock)
-        {
-            if (_cachedAutoExe is not null && now - _cachedAutoExeTick < 30_000 && File.Exists(_cachedAutoExe))
-                return _cachedAutoExe;
-        }
+        var cachedPath = Volatile.Read(ref _cachedAutoExe);
+        long cachedTick = Volatile.Read(ref _cachedAutoExeTick);
+        if (cachedPath is not null && now - cachedTick < 30_000 && File.Exists(cachedPath))
+            return cachedPath;
 
         var localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
@@ -53,11 +52,8 @@ internal static class AntigravityDesktop
         resolved ??= FindInUninstallRegistry(Registry.CurrentUser) ?? FindInUninstallRegistry(Registry.LocalMachine);
         if (resolved is not null)
         {
-            lock (MetaCacheLock)
-            {
-                _cachedAutoExe = resolved;
-                _cachedAutoExeTick = now;
-            }
+            Volatile.Write(ref _cachedAutoExe, resolved);
+            Volatile.Write(ref _cachedAutoExeTick, now);
         }
         return resolved;
     }
@@ -160,81 +156,70 @@ internal static class AntigravityDesktop
         void Visit(RawProc raw, int depth)
         {
             if (!visited.Add(raw.Pid)) return;
-            if (!IsRelevantProcess(raw.BaseName, depth)) return;
+            bool isAntigravity = raw.BaseName.Equals("Antigravity", StringComparison.OrdinalIgnoreCase);
+            bool isLs = IsLanguageServerName(raw.BaseName);
+            if (!isAntigravity && !isLs) return;
 
-            var (role, injected) = ResolveCachedProcMeta(raw, depth, shellPid);
-            result.Add(new ProcessSnapshot(raw.Pid, raw.ParentPid, raw.BaseName, role, injected, depth));
+            var (role, injected, isPrimary) = ResolveCachedProcMeta(raw, depth, shellPid);
+            int childDepth = isPrimary ? depth + 1 : depth;
+            if (isPrimary)
+                result.Add(new ProcessSnapshot(raw.Pid, raw.ParentPid, raw.BaseName, role, injected, depth));
 
             if (!childrenMap.TryGetValue(raw.Pid, out var children)) return;
             foreach (var child in children.OrderBy(c => c.BaseName).ThenBy(c => c.Pid))
-                Visit(child, depth + 1);
+                Visit(child, childDepth);
         }
 
         foreach (var root in roots)
             Visit(root, 0);
 
-        foreach (var ls in all.Where(p => p.BaseName.Equals("language_server", StringComparison.OrdinalIgnoreCase) && !visited.Contains(p.Pid)))
+        foreach (var ls in all.Where(p => IsLanguageServerName(p.BaseName) && !visited.Contains(p.Pid)))
             Visit(ls, 0);
 
-        lock (MetaCacheLock)
+        foreach (var stalePid in ProcMetaCache.Keys)
         {
-            foreach (var stalePid in ProcMetaCache.Keys.Where(pid => !byPid.ContainsKey(pid)).ToArray())
-                ProcMetaCache.Remove(stalePid);
+            if (!byPid.ContainsKey(stalePid)) ProcMetaCache.TryRemove(stalePid, out _);
         }
 
         return result;
     }
 
-    private static (string Role, bool Injected) ResolveCachedProcMeta(RawProc raw, int depth, int? shellPid)
+    private static (string Role, bool Injected, bool IsPrimary) ResolveCachedProcMeta(RawProc raw, int depth, int? shellPid)
     {
-        CachedProcMeta? cached;
-        lock (MetaCacheLock)
+        if (ProcMetaCache.TryGetValue(raw.Pid, out var cached) &&
+            cached.BaseName.Equals(raw.BaseName, StringComparison.OrdinalIgnoreCase))
         {
-            ProcMetaCache.TryGetValue(raw.Pid, out cached);
-        }
-
-        if (cached is not null && cached.BaseName.Equals(raw.BaseName, StringComparison.OrdinalIgnoreCase))
-        {
+            bool isPrimaryCached = IsPrimaryTargetRole(cached.BaseName, cached.Role);
             bool quickInjected = cached.Injected || shellPid == raw.Pid;
-            if (quickInjected || cached.Probes >= 2)
-                return (cached.Role, quickInjected);
+            if (!isPrimaryCached || quickInjected || cached.Probes >= 2)
+                return (cached.Role, quickInjected, isPrimaryCached);
 
-            bool newlyInjected = HasSnowHaloModule(raw.Pid);
-            var updated = cached with { Injected = newlyInjected, Probes = cached.Probes + 1 };
-            lock (MetaCacheLock) ProcMetaCache[raw.Pid] = updated;
-            return (updated.Role, updated.Injected);
+            var updated = cached with { Injected = HasSnowHaloModule(raw.Pid), Probes = cached.Probes + 1 };
+            ProcMetaCache[raw.Pid] = updated;
+            return (updated.Role, updated.Injected, isPrimaryCached);
         }
 
         string role = ClassifyRole(raw.BaseName, raw.Pid, depth);
-        bool injected = shellPid == raw.Pid || HasSnowHaloModule(raw.Pid);
-        var entry = new CachedProcMeta(raw.BaseName, role, injected, 1);
-        lock (MetaCacheLock) ProcMetaCache[raw.Pid] = entry;
-        return (role, injected);
+        bool isPrimary = IsPrimaryTargetRole(raw.BaseName, role);
+        bool injected = isPrimary && (shellPid == raw.Pid || HasSnowHaloModule(raw.Pid));
+        ProcMetaCache[raw.Pid] = new CachedProcMeta(raw.BaseName, role, injected, 1);
+        return (role, injected, isPrimary);
     }
 
-    private static bool IsRelevantProcess(string baseName, int depth)
-    {
-        if (baseName.Equals("Antigravity", StringComparison.OrdinalIgnoreCase) ||
-            baseName.Equals("language_server", StringComparison.OrdinalIgnoreCase))
-            return true;
-        return depth > 0 && (baseName.Equals("node", StringComparison.OrdinalIgnoreCase)
-            || baseName.Equals("agy", StringComparison.OrdinalIgnoreCase));
-    }
+    private static bool IsLanguageServerName(string baseName) =>
+        baseName.StartsWith("language_server", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsPrimaryTargetRole(string baseName, string role) =>
+        IsLanguageServerName(baseName) ||
+        (baseName.Equals("Antigravity", StringComparison.OrdinalIgnoreCase) && (role == "主进程" || role == "主窗口"));
 
     private static string ClassifyRole(string baseName, int pid, int depth)
     {
-        if (baseName.Equals("language_server", StringComparison.OrdinalIgnoreCase)) return "语言服务器";
-        if (baseName.Equals("node", StringComparison.OrdinalIgnoreCase)) return "Node";
-        if (baseName.Equals("agy", StringComparison.OrdinalIgnoreCase)) return "Agent CLI";
+        if (IsLanguageServerName(baseName)) return "语言服务器";
         if (!baseName.Equals("Antigravity", StringComparison.OrdinalIgnoreCase)) return baseName;
 
         var cmd = ReadProcessCommandLine(pid);
-        if (cmd.Contains("--type=crashpad-handler", StringComparison.OrdinalIgnoreCase)) return "崩溃监控";
-        if (cmd.Contains("--type=gpu-process", StringComparison.OrdinalIgnoreCase)) return "GPU";
-        if (cmd.Contains("--type=renderer", StringComparison.OrdinalIgnoreCase)) return "渲染";
-        if (cmd.Contains("network.mojom.NetworkService", StringComparison.OrdinalIgnoreCase)) return "网络服务";
-        if (cmd.Contains("--type=utility", StringComparison.OrdinalIgnoreCase)) return "工具";
-        if (cmd.Contains("--type=", StringComparison.OrdinalIgnoreCase)) return "子进程";
+        if (cmd.Contains("--type=", StringComparison.OrdinalIgnoreCase)) return "辅助进程";
         return depth == 0 ? "主进程" : "主窗口";
     }
 
@@ -339,18 +324,29 @@ internal static class AntigravityDesktop
 
     public static async Task StopAllAsync()
     {
-        foreach (var name in new[] { "Antigravity", "language_server" })
+        var targets = new List<Process>();
+        foreach (var proc in Process.GetProcesses())
         {
-            foreach (var proc in Process.GetProcessesByName(name))
+            bool match = false;
+            try
             {
-                try
-                {
-                    proc.Kill(entireProcessTree: true);
-                    await proc.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
-                }
-                catch { }
-                finally { proc.Dispose(); }
+                match = proc.ProcessName.Equals("Antigravity", StringComparison.OrdinalIgnoreCase)
+                    || IsLanguageServerName(proc.ProcessName);
             }
+            catch { }
+            if (match) targets.Add(proc);
+            else proc.Dispose();
+        }
+
+        foreach (var proc in targets)
+        {
+            try
+            {
+                proc.Kill(entireProcessTree: true);
+                await proc.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            catch { }
+            finally { proc.Dispose(); }
         }
         await Task.Delay(300);
     }

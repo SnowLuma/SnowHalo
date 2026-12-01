@@ -31,16 +31,13 @@ export function AccountRow({
         <div className="data-row-main">
           <div className="data-row-title">
             <span>{acc.label}</span>
-            {acc.isCurrent ? (
-              <StatusPill tone="live" label="当前使用" />
-            ) : (
-              <StatusPill tone="idle" label={acc.quota?.tier ?? acc.authMethod} />
-            )}
+            {acc.isCurrent && <StatusPill tone="live" label="当前使用" />}
+            <StatusPill tone="idle" label={acc.quota?.tier ?? acc.authMethod} />
             {acc.quota && !acc.quota.eligible && <StatusPill tone="bad" label="受限" />}
           </div>
           <div className="path" title={acc.email}>
             {acc.email}
-            {acc.quota ? ` · ${acc.quota.tier} · ${acc.quota.statusText}` : ''}
+            {acc.quota && !acc.quota.eligible && acc.quota.statusText ? ` · ${acc.quota.statusText}` : ''}
           </div>
         </div>
 

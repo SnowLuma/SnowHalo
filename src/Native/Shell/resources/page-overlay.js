@@ -84,7 +84,8 @@
   let shState = {
     effectiveLevel: 'SNOWHALO_UNRESTRICTED',
     markdownMenu: true,
-    contextDisplay: true
+    contextDisplay: true,
+    hideVoiceButtons: true
   };
   let csrfToken = '';
   let lastCascadeId = '';
@@ -702,6 +703,7 @@
     if (!next || typeof next !== 'object') return;
     shState = { ...shState, ...next };
     window.__snowhaloMarkdownMenu = shState.markdownMenu !== false;
+    document.documentElement.classList.toggle('sh-hide-voice', shState.hideVoiceButtons !== false);
     renderAllButtons();
   };
 
@@ -821,6 +823,7 @@
   obs.observe(document.documentElement, { childList: true, subtree: true });
 
   syncComposerControls();
+  document.documentElement.classList.toggle('sh-hide-voice', shState.hideVoiceButtons !== false);
   sendCmd({ action: 'sync' });
   scheduleContextRefresh('', 900);
 

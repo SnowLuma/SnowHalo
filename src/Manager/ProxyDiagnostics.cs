@@ -50,10 +50,7 @@ internal static class ProxyDiagnostics
         if (proxy.Enabled)
         {
             var scheme = proxy.Type == "http" ? "http" : "socks5";
-            var webProxy = new WebProxy($"{scheme}://{proxy.Host}:{proxy.Port}");
-            if (!string.IsNullOrEmpty(proxy.Username) || !string.IsNullOrEmpty(proxy.Password))
-                webProxy.Credentials = new NetworkCredential(proxy.Username, proxy.Password);
-            handler.Proxy = webProxy;
+            handler.Proxy = new WebProxy($"{scheme}://{proxy.Host}:{proxy.Port}");
         }
         var client = new HttpClient(handler) { Timeout = TimeSpan.FromMilliseconds(timeoutMs) };
         client.DefaultRequestHeaders.UserAgent.ParseAdd(userAgent ?? "SnowHalo/1.0");
@@ -74,8 +71,8 @@ internal static class ProxyDiagnostics
             using var stream = tcp.GetStream();
 
             return proxy.Type == "http"
-                ? await TestHttpProxyAsync(stream, proxy, sw, cts.Token)
-                : await TestSocks5ProxyAsync(stream, proxy, sw, cts.Token);
+                ? await TestHttpProxyAsync(stream, sw, cts.Token)
+                : await TestSocks5ProxyAsync(stream, sw, cts.Token);
         }
         catch (Exception ex)
         {
@@ -84,56 +81,29 @@ internal static class ProxyDiagnostics
     }
 
     private static async Task<ProxyProbeResult> TestHttpProxyAsync(
-        NetworkStream stream, ProxyEndpointSettings proxy, Stopwatch sw, CancellationToken ct)
+        NetworkStream stream, Stopwatch sw, CancellationToken ct)
     {
-        var sb = new StringBuilder("CONNECT www.gstatic.com:443 HTTP/1.1\r\nHost: www.gstatic.com:443\r\n");
-        if (!string.IsNullOrEmpty(proxy.Username) || !string.IsNullOrEmpty(proxy.Password))
-        {
-            var creds = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{proxy.Username}:{proxy.Password}"));
-            sb.Append($"Proxy-Authorization: Basic {creds}\r\n");
-        }
-        sb.Append("\r\n");
-        await stream.WriteAsync(Encoding.ASCII.GetBytes(sb.ToString()), ct);
+        var req = "CONNECT www.gstatic.com:443 HTTP/1.1\r\nHost: www.gstatic.com:443\r\n\r\n";
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(req), ct);
 
         var buf = new byte[1024];
         int n = await stream.ReadAsync(buf, ct);
         var line = Encoding.ASCII.GetString(buf, 0, n).Split("\r\n", 2)[0];
         if (line.Contains(" 200 "))
             return new ProxyProbeResult(true, "tunnel", sw.ElapsedMilliseconds, $"HTTP 隧道可用 ({sw.ElapsedMilliseconds} ms)");
-        if (line.Contains(" 407 "))
-            return new ProxyProbeResult(false, "auth", sw.ElapsedMilliseconds, $"HTTP 代理认证失败 ({line})");
         return new ProxyProbeResult(false, "tunnel", sw.ElapsedMilliseconds, $"HTTP 代理异常：{line}");
     }
 
     private static async Task<ProxyProbeResult> TestSocks5ProxyAsync(
-        NetworkStream stream, ProxyEndpointSettings proxy, Stopwatch sw, CancellationToken ct)
+        NetworkStream stream, Stopwatch sw, CancellationToken ct)
     {
-        bool hasAuth = !string.IsNullOrEmpty(proxy.Username) || !string.IsNullOrEmpty(proxy.Password);
-        byte[] greet = hasAuth ? [0x05, 0x02, 0x00, 0x02] : [0x05, 0x01, 0x00];
+        byte[] greet = [0x05, 0x01, 0x00];
         await stream.WriteAsync(greet, ct);
 
         var methodRep = new byte[2];
         await stream.ReadExactlyAsync(methodRep, ct);
-        if (methodRep[0] != 0x05 || methodRep[1] == 0xFF)
+        if (methodRep[0] != 0x05 || methodRep[1] != 0x00)
             return new ProxyProbeResult(false, "handshake", sw.ElapsedMilliseconds, "SOCKS5 握手被拒绝。");
-
-        if (methodRep[1] == 0x02)
-        {
-            var u = Encoding.UTF8.GetBytes(proxy.Username ?? "");
-            var p = Encoding.UTF8.GetBytes(proxy.Password ?? "");
-            var auth = new byte[3 + u.Length + p.Length];
-            auth[0] = 0x01;
-            auth[1] = (byte)u.Length;
-            u.CopyTo(auth, 2);
-            auth[2 + u.Length] = (byte)p.Length;
-            p.CopyTo(auth, 3 + u.Length);
-            await stream.WriteAsync(auth, ct);
-
-            var authRep = new byte[2];
-            await stream.ReadExactlyAsync(authRep, ct);
-            if (authRep[1] != 0x00)
-                return new ProxyProbeResult(false, "auth", sw.ElapsedMilliseconds, "SOCKS5 用户名或密码认证失败。");
-        }
 
         var domain = Encoding.ASCII.GetBytes("www.gstatic.com");
         var req = new byte[7 + domain.Length];
@@ -304,28 +274,6 @@ internal static class ProxyDiagnostics
         catch (Exception ex)
         {
             return new LayerCheckResult("inconclusive", "error", ex.Message);
-        }
-    }
-
-    public static string[] ReadLogTail(string dataDirectory, int maxLines = 250)
-    {
-        var path = Path.Combine(dataDirectory, "logs", "proxy.log");
-        if (!File.Exists(path)) return [];
-        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        fs.Seek(Math.Max(0, fs.Length - 256 * 1024), SeekOrigin.Begin);
-        using var reader = new StreamReader(fs, Encoding.UTF8);
-        var lines = reader.ReadToEnd().Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
-        return lines.Length <= maxLines ? lines : lines[^maxLines..];
-    }
-
-    public static void ClearLogs(string dataDirectory)
-    {
-        var logDir = Path.Combine(dataDirectory, "logs");
-        if (!Directory.Exists(logDir)) return;
-        foreach (var file in Directory.EnumerateFiles(logDir, "*.log*"))
-        {
-            try { File.WriteAllText(file, ""); }
-            catch { }
         }
     }
 

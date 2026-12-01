@@ -17,7 +17,6 @@ struct HookEntry {
 
 namespace Detail {
 inline HMODULE g_selfModule = nullptr;
-inline SRWLOCK g_lock = SRWLOCK_INIT;
 inline std::vector<HookEntry> g_entries;
 
 inline HMODULE(WINAPI* g_origLoadLibraryW)(LPCWSTR) = nullptr;
@@ -42,7 +41,8 @@ inline bool ShouldSkipModule(HMODULE mod) {
            _wcsicmp(base, L"kernel32.dll") == 0 ||
            _wcsicmp(base, L"kernelbase.dll") == 0 ||
            _wcsicmp(base, L"ws2_32.dll") == 0 ||
-           _wcsicmp(base, L"mswsock.dll") == 0;
+           _wcsicmp(base, L"mswsock.dll") == 0 ||
+           _wcsicmp(base, L"version.dll") == 0;
 }
 
 inline std::string ModuleBaseNameLower(HMODULE mod) {
@@ -138,15 +138,16 @@ inline FARPROC WINAPI HookedGetProcAddress(HMODULE mod, LPCSTR procName) {
         return reinterpret_cast<FARPROC>(HookedGetProcAddress);
     }
 
-    std::string modName = ModuleBaseNameLower(mod);
-    AcquireSRWLockShared(&g_lock);
     void* replacement = nullptr;
+    std::string modName;
     for (const auto& e : g_entries) {
         if (strcmp(e.funcName, procName) != 0) continue;
-        if (e.dllName && !modName.empty() && !IEquals(e.dllName, modName.c_str())) {
-            // Allow kernelbase/kernel32 cross-resolution
-            bool k32 = (IEquals(e.dllName, "kernel32.dll") && (modName == "kernelbase.dll" || modName == "kernel32.dll"));
-            if (!k32) continue;
+        if (e.dllName) {
+            if (modName.empty()) modName = ModuleBaseNameLower(mod);
+            if (!modName.empty() && !IEquals(e.dllName, modName.c_str())) {
+                bool k32 = (IEquals(e.dllName, "kernel32.dll") && (modName == "kernelbase.dll" || modName == "kernel32.dll"));
+                if (!k32) continue;
+            }
         }
         if (e.origPtr && !*e.origPtr && reinterpret_cast<void*>(realFn) != e.hookFn) {
             InterlockedCompareExchangePointer(e.origPtr, reinterpret_cast<void*>(realFn), nullptr);
@@ -154,7 +155,6 @@ inline FARPROC WINAPI HookedGetProcAddress(HMODULE mod, LPCSTR procName) {
         replacement = e.hookFn;
         break;
     }
-    ReleaseSRWLockShared(&g_lock);
     return replacement ? reinterpret_cast<FARPROC>(replacement) : realFn;
 }
 
@@ -231,15 +231,12 @@ inline void PatchThunks(BYTE* base, const char* importDll, DWORD namesRva, DWORD
 inline void PatchModule(HMODULE mod) {
     if (ShouldSkipModule(mod)) return;
     auto base = reinterpret_cast<BYTE*>(mod);
-    bool lockHeld = false;
     __try {
         auto dos = reinterpret_cast<IMAGE_DOS_HEADER*>(base);
         if (dos->e_magic != IMAGE_DOS_SIGNATURE) return;
         auto nt = reinterpret_cast<IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
         if (nt->Signature != IMAGE_NT_SIGNATURE) return;
 
-        AcquireSRWLockShared(&g_lock);
-        lockHeld = true;
         auto imports = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
         if (imports.VirtualAddress && imports.Size) {
             auto entry = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(base + imports.VirtualAddress);
@@ -258,10 +255,7 @@ inline void PatchModule(HMODULE mod) {
                 }
             }
         }
-        lockHeld = false;
-        ReleaseSRWLockShared(&g_lock);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        if (lockHeld) ReleaseSRWLockShared(&g_lock);
     }
 }
 } // namespace Detail
@@ -286,9 +280,7 @@ inline void Register(const char* dllName, const char* funcName, void* hookFn, vo
             *origPtr = reinterpret_cast<void*>(realGetProc(mod, funcName));
         }
     }
-    AcquireSRWLockExclusive(&Detail::g_lock);
     Detail::g_entries.push_back({dllName, funcName, hookFn, origPtr});
-    ReleaseSRWLockExclusive(&Detail::g_lock);
 }
 
 inline void InstallAll() {

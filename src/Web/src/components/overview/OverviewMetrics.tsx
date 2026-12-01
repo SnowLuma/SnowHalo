@@ -151,7 +151,7 @@ export function OverviewMetrics({ state, diag, onNavigateTab }: Props) {
           <circle cx="274" cy="58" r="3.6" fill={cloudColor} />
 
           <text x="46" y="100" textAnchor="middle" className="svg-cap">客户端</text>
-          <text x="160" y="100" textAnchor="middle" className="svg-cap">{proxyActive ? (proxyConfig.proxy_rules.dns_mode === 'fake_ip' ? 'Fake-IP' : '代理') : '直连'}</text>
+          <text x="160" y="100" textAnchor="middle" className="svg-cap">{proxyActive ? (proxyConfig.proxy.type === 'socks5' ? 'SOCKS5' : 'HTTP') : '直连'}</text>
           <text x="274" y="100" textAnchor="middle" className="svg-cap">{diag?.egress.ok ? diag.egress.country : 'CloudCode'}</text>
         </svg>
       </button>

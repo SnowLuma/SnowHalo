@@ -1,10 +1,9 @@
 #include "Shell.h"
 #include "HookEngine.h"
 #include "ProcessHook.h"
-#include "ProxyHook.h"
+#include "ProxyBridge.h"
 #include "WebContentsHook.h"
 #include "../Common/ProxyConfig.h"
-#include "../Common/ProxyLogger.h"
 
 #include <objbase.h>
 #include <filesystem>
@@ -37,11 +36,11 @@ void SignalShellChangedEvent() {
 void ReloadConfig(bool syncWebContents = true) {
     auto loaded = SnowHalo::LoadProxyConfig(g_configPath.empty() ? SnowHalo::GetDefaultProxyConfigPath() : g_configPath);
     g_config = loaded;
-    SnowHalo::ProxyLogger::SetLevel(loaded.logLevel);
-    SnowHalo::ProcessHook::UpdateConfig(loaded);
-    SnowHalo::ProxyHook::UpdateConfig(loaded);
     if (syncWebContents && g_mainWindow) {
-        SnowHalo::WebContentsHook::SyncConfig(loaded.markdownContextMenu, loaded.contextDisplay);
+        SnowHalo::WebContentsHook::SyncConfig(
+            loaded.markdownContextMenu,
+            loaded.contextDisplay,
+            loaded.hideVoiceButtons);
     }
 }
 
@@ -115,7 +114,10 @@ void Discover() {
         g_mainWindow = found.main;
     }
     if (!g_mainWindow) return;
-    SnowHalo::WebContentsHook::SyncConfig(g_config.markdownContextMenu, g_config.contextDisplay);
+    SnowHalo::WebContentsHook::SyncConfig(
+        g_config.markdownContextMenu,
+        g_config.contextDisplay,
+        g_config.hideVoiceButtons);
     SnowHalo::WebContentsHook::Install(g_mainWindow);
     SignalShellChangedEvent();
 }
@@ -152,10 +154,10 @@ void Cleanup() {
     if (g_objectHook) UnhookWinEvent(g_objectHook);
     StopConfigWatch();
     SnowHalo::WebContentsHook::Reset();
+    SnowHalo::ProxyBridge::Shutdown();
     if (g_sink) DestroyWindow(g_sink);
     UnregisterClassW(SinkClass, g_selfModule);
     SignalShellChangedEvent();
-    SnowHalo::ProxyLogger::Shutdown();
 }
 
 DWORD WINAPI ShellThread(LPVOID) {
@@ -188,32 +190,40 @@ DWORD WINAPI ShellThread(LPVOID) {
     return 0;
 }
 
-bool IsMainAntigravityBrowserProcess() {
+std::wstring GetCurrentExeBaseName() {
     wchar_t path[MAX_PATH]{};
     DWORD len = GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
     std::wstring exe(path, len);
     auto slash = exe.find_last_of(L"\\/");
-    std::wstring base = slash == std::wstring::npos ? exe : exe.substr(slash + 1);
-    if (_wcsicmp(base.c_str(), L"Antigravity.exe") != 0) return false;
+    return slash == std::wstring::npos ? exe : exe.substr(slash + 1);
+}
+
+bool IsMainAntigravityBrowserProcess() {
+    if (_wcsicmp(GetCurrentExeBaseName().c_str(), L"Antigravity.exe") != 0) return false;
     const wchar_t* cmd = GetCommandLineW();
-    if (!cmd) return true;
-    return !wcsstr(cmd, L"--type=") && !wcsstr(cmd, L"--import=");
+    return !cmd || (!wcsstr(cmd, L"--type=") && !wcsstr(cmd, L"--import="));
+}
+
+bool IsLanguageServerProcess() {
+    return _wcsnicmp(GetCurrentExeBaseName().c_str(), L"language_server", 15) == 0;
 }
 } // namespace
 
 BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(module);
+        bool isMain = IsMainAntigravityBrowserProcess();
+        bool isLs = !isMain && IsLanguageServerProcess();
+        if (!isMain && !isLs) return TRUE;
+
         g_selfModule = module;
         g_config = SnowHalo::LoadProxyConfig();
-        SnowHalo::ProxyLogger::Init(g_config.logLevel);
         SnowHalo::HookEngine::Init(module);
         SnowHalo::ProcessHook::Register(module, g_config);
-        SnowHalo::ProxyHook::Register(g_config);
         SnowHalo::HookEngine::InstallAll();
-        StartConfigWatch();
 
-        if (IsMainAntigravityBrowserProcess()) {
+        if (isMain) {
+            StartConfigWatch();
             g_workerThread = CreateThread(nullptr, 0, ShellThread, nullptr, 0, nullptr);
         }
     } else if (reason == DLL_PROCESS_DETACH) {

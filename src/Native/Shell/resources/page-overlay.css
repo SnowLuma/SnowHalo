@@ -1,4 +1,13 @@
 .agy-composer-footer [data-testid="permissions-selector-trigger"] { display: none !important; }
+html.sh-hide-voice .agy-composer-footer [data-tooltip-id="input-send-button-record-tooltip"],
+html.sh-hide-voice .agy-composer-footer [data-tooltip-id="input-send-button-finalizing-tooltip"],
+html.sh-hide-voice .agy-composer-footer .flex.items-center:has(> [data-tooltip-id="input-send-button-record-tooltip"]),
+html.sh-hide-voice .agy-composer-footer .flex.items-center:has(> [data-tooltip-id="input-send-button-finalizing-tooltip"]),
+html.sh-hide-voice .agy-composer-footer [data-testid="voice-live-pill"],
+html.sh-hide-voice .agy-composer-footer [data-testid="voice-pill"],
+html.sh-hide-voice .agy-composer-footer span.relative.flex:has(> [data-testid="voice-live-pill"]) {
+  display: none !important;
+}
 .sh-tools { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
 .sh-sb-btn {
   display: inline-flex; align-items: center; gap: 4px; height: 24px;

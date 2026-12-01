@@ -23,13 +23,6 @@ export interface ProxyEndpointSettings {
   type: 'socks5' | 'http';
   host: string;
   port: number;
-  username: string;
-  password: string;
-}
-
-export interface FakeIpSettings {
-  enabled: boolean;
-  cidr: string;
 }
 
 export interface TimeoutSettings {
@@ -43,29 +36,19 @@ export interface RoutingSettings {
 }
 
 export interface ProxyRulesSettings {
-  allowed_ports: number[];
-  udp_mode: 'auto' | 'block';
-  ipv6_mode: 'proxy' | 'direct' | 'block';
-  dns_mode: 'fake_ip' | 'direct';
   routing: RoutingSettings;
 }
 
 export interface ExtensionSettings {
   markdown_context_menu: boolean;
   context_display: boolean;
+  hide_voice_buttons?: boolean;
 }
 
 export interface SnowHaloProxyConfig {
   proxy: ProxyEndpointSettings;
-  fake_ip: FakeIpSettings;
   timeout: TimeoutSettings;
-  child_injection: boolean;
-  child_injection_mode: 'filtered' | 'all';
-  target_processes: string[];
-  child_injection_exclude: string[];
   proxy_rules: ProxyRulesSettings;
-  log_level: string;
-  traffic_logging: boolean;
   unrestricted_sandbox: boolean;
   extensions?: ExtensionSettings;
 }

@@ -4,7 +4,7 @@
     globalThis.__snowhaloWebContentsWired = true;
 
     const nodeRequire = process.getBuiltinModule('module').createRequire(process.execPath);
-    const { app, shell, webContents } = nodeRequire('electron');
+    const { app, session, shell, webContents } = nodeRequire('electron');
     const fs = process.getBuiltinModule('fs');
     const path = process.getBuiltinModule('path');
     const os = process.getBuiltinModule('os');
@@ -69,7 +69,10 @@
           : ext.markdown_context_menu !== false,
         contextDisplay: typeof globalThis.__snowhaloContextDisplay === 'boolean'
           ? globalThis.__snowhaloContextDisplay
-          : ext.context_display !== false
+          : ext.context_display !== false,
+        hideVoiceButtons: typeof globalThis.__snowhaloHideVoice === 'boolean'
+          ? globalThis.__snowhaloHideVoice
+          : ext.hide_voice_buttons !== false
       };
     };
 
@@ -182,14 +185,56 @@
       if (!wc.isLoadingMainFrame?.()) inject();
     };
 
+    const buildElectronProxyConfig = () => {
+      const pcfg = readJsonSafe(proxyConfigPath);
+      const p = pcfg.proxy && typeof pcfg.proxy === 'object' ? pcfg.proxy : {};
+      const routing = pcfg.proxy_rules?.routing && typeof pcfg.proxy_rules.routing === 'object'
+        ? pcfg.proxy_rules.routing : {};
+      if (!p.enabled || !p.host || !p.port) return { mode: 'direct' };
+
+      const hostStr = String(p.host).includes(':') && !String(p.host).startsWith('[')
+        ? `[${p.host}]` : String(p.host);
+      const proxyRules = `${p.type === 'socks5' ? 'socks5' : 'http'}://${hostStr}:${p.port}`;
+
+      const bypassParts = ['<local>', 'localhost', '127.0.0.1', '[::1]'];
+      if (routing.use_default_private !== false) {
+        bypassParts.push('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '169.254.0.0/16');
+      }
+      return { mode: 'fixed_servers', proxyRules, proxyBypassRules: bypassParts.join(';') };
+    };
+
+    let lastProxyKey = JSON.stringify(buildElectronProxyConfig());
+    let hasRuntimeProxyOverride = false;
+
+    const applyProxyToSession = async (ses, proxyCfg) => {
+      if (!ses?.setProxy) return;
+      await ses.setProxy(proxyCfg).catch(() => {});
+    };
+
+    const applyElectronProxy = async () => {
+      try {
+        const proxyCfg = buildElectronProxyConfig();
+        const nextKey = JSON.stringify(proxyCfg);
+        if (nextKey === lastProxyKey) return;
+        lastProxyKey = nextKey;
+        hasRuntimeProxyOverride = true;
+        const targets = new Set();
+        if (session?.defaultSession) targets.add(session.defaultSession);
+        for (const wc of webContents.getAllWebContents()) {
+          if (wc && !wc.isDestroyed() && wc.session) targets.add(wc.session);
+        }
+        await Promise.all([...targets].map((ses) => applyProxyToSession(ses, proxyCfg)));
+      } catch (_) {}
+    };
+    globalThis.__snowhaloApplyProxy = applyElectronProxy;
+
+    app.on('session-created', (ses) => {
+      if (hasRuntimeProxyOverride) {
+        void applyProxyToSession(ses, buildElectronProxyConfig());
+      }
+    });
+
     webContents.getAllWebContents().forEach(attach);
     app.on('web-contents-created', (_ev, wc) => attach(wc));
-  } catch (error) {
-    try {
-      const fs = process.getBuiltinModule('fs');
-      const dir = process.env.SNOWHALO_DATA_DIR || `${process.env.LOCALAPPDATA}\\SnowHalo`;
-      fs.mkdirSync(`${dir}\\logs`, { recursive: true });
-      fs.appendFileSync(`${dir}\\logs\\webcontents.log`, `${error?.stack || error}\n`);
-    } catch (_) {}
-  }
+  } catch (_) {}
 })();

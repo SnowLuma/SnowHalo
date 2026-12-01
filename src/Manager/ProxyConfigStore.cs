@@ -8,13 +8,7 @@ internal sealed record ProxyEndpointSettings(
     bool Enabled = true,
     string Type = "socks5",
     string Host = "127.0.0.1",
-    int Port = 7890,
-    string Username = "",
-    string Password = "");
-
-internal sealed record FakeIpSettings(
-    bool Enabled = true,
-    string Cidr = "198.18.0.0/15");
+    int Port = 7890);
 
 internal sealed record TimeoutSettings(
     int Connect = 5000,
@@ -25,45 +19,27 @@ internal sealed record RoutingSettings(
     [property: JsonPropertyName("use_default_private")] bool UseDefaultPrivate = true);
 
 internal sealed record ProxyRulesSettings(
-    [property: JsonPropertyName("allowed_ports")] List<int>? AllowedPorts = null,
-    [property: JsonPropertyName("udp_mode")] string UdpMode = "auto",
-    [property: JsonPropertyName("ipv6_mode")] string Ipv6Mode = "proxy",
-    [property: JsonPropertyName("dns_mode")] string DnsMode = "fake_ip",
     RoutingSettings? Routing = null)
 {
-    public List<int> EffectivePorts => AllowedPorts ?? [80, 443];
     public RoutingSettings EffectiveRouting => Routing ?? new RoutingSettings();
 }
 
 internal sealed record ExtensionSettings(
     [property: JsonPropertyName("markdown_context_menu")] bool MarkdownContextMenu = true,
-    [property: JsonPropertyName("context_display")] bool ContextDisplay = true);
+    [property: JsonPropertyName("context_display")] bool ContextDisplay = true,
+    [property: JsonPropertyName("hide_voice_buttons")] bool HideVoiceButtons = true);
 
 internal sealed record SnowHaloProxyConfig(
     ProxyEndpointSettings Proxy,
-    [property: JsonPropertyName("fake_ip")] FakeIpSettings FakeIp,
     TimeoutSettings Timeout,
-    [property: JsonPropertyName("child_injection")] bool ChildInjection = true,
-    [property: JsonPropertyName("child_injection_mode")] string ChildInjectionMode = "filtered",
-    [property: JsonPropertyName("target_processes")] List<string>? TargetProcesses = null,
-    [property: JsonPropertyName("child_injection_exclude")] List<string>? ChildInjectionExclude = null,
     [property: JsonPropertyName("proxy_rules")] ProxyRulesSettings? ProxyRules = null,
-    [property: JsonPropertyName("log_level")] string LogLevel = "info",
-    [property: JsonPropertyName("traffic_logging")] bool TrafficLogging = true,
     [property: JsonPropertyName("unrestricted_sandbox")] bool UnrestrictedSandbox = true,
     [property: JsonPropertyName("extensions")] ExtensionSettings? Extensions = null)
 {
     public static SnowHaloProxyConfig CreateDefault() => new(
         new ProxyEndpointSettings(),
-        new FakeIpSettings(),
         new TimeoutSettings(),
-        ChildInjection: true,
-        ChildInjectionMode: "filtered",
-        TargetProcesses: ["Antigravity.exe", "language_server.exe", "language_server_windows", "node.exe", "agy.exe"],
-        ChildInjectionExclude: ["crashpad_handler.exe", "conhost.exe", "WerFault.exe"],
-        ProxyRules: new ProxyRulesSettings([80, 443], "auto", "proxy", "fake_ip", new RoutingSettings()),
-        LogLevel: "info",
-        TrafficLogging: true,
+        ProxyRules: new ProxyRulesSettings(new RoutingSettings()),
         UnrestrictedSandbox: true,
         Extensions: new ExtensionSettings());
 }
@@ -154,27 +130,16 @@ internal sealed class ProxyConfigStore(string dataDirectory)
         var host = string.IsNullOrWhiteSpace(p.Host) ? "127.0.0.1" : p.Host.Trim();
         var port = p.Port is > 0 and <= 65535 ? p.Port : 7890;
 
-        var fake = cfg.FakeIp ?? new FakeIpSettings();
         var timeout = cfg.Timeout ?? new TimeoutSettings();
         var rules = cfg.ProxyRules ?? new ProxyRulesSettings();
         return cfg with
         {
-            Proxy = p with { Type = type, Host = host, Port = port, Username = p.Username ?? "", Password = p.Password ?? "" },
-            FakeIp = fake with { Cidr = string.IsNullOrWhiteSpace(fake.Cidr) ? "198.18.0.0/15" : fake.Cidr.Trim() },
+            Proxy = p with { Type = type, Host = host, Port = port },
             Timeout = new TimeoutSettings(
                 Math.Clamp(timeout.Connect, 500, 60000),
                 Math.Clamp(timeout.Send, 500, 60000),
                 Math.Clamp(timeout.Recv, 500, 60000)),
-            TargetProcesses = cfg.TargetProcesses is { Count: > 0 } ? cfg.TargetProcesses : ["Antigravity.exe", "language_server.exe", "language_server_windows", "node.exe", "agy.exe"],
-            ChildInjectionExclude = cfg.ChildInjectionExclude ?? ["crashpad_handler.exe", "conhost.exe", "WerFault.exe"],
-            ProxyRules = rules with
-            {
-                AllowedPorts = rules.EffectivePorts,
-                Routing = rules.EffectiveRouting,
-                DnsMode = rules.DnsMode is "direct" ? "direct" : "fake_ip",
-                Ipv6Mode = rules.Ipv6Mode is "direct" or "block" ? rules.Ipv6Mode : "proxy",
-                UdpMode = rules.UdpMode is "block" ? "block" : "auto"
-            },
+            ProxyRules = rules with { Routing = rules.EffectiveRouting },
             Extensions = cfg.Extensions ?? new ExtensionSettings()
         };
     }
