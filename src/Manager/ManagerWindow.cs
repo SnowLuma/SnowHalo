@@ -16,6 +16,7 @@ internal sealed partial class ManagerWindow : Form
     private readonly ManagerActions _actions;
     private readonly WebView2 _view = new() { Dock = DockStyle.Fill };
     private readonly NotifyIcon _tray;
+    private readonly Icon? _trayIcon;
     private readonly ContextMenuStrip _trayMenu = new() { ShowImageMargin = false };
     private string? _pendingProtocolUri;
     private bool _exitRequested;
@@ -42,6 +43,8 @@ internal sealed partial class ManagerWindow : Form
         AutoScaleMode = AutoScaleMode.Dpi;
         BackColor = BackdropFallback;
         Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        var trayIconPath = Path.Combine(AppContext.BaseDirectory, "tray.ico");
+        _trayIcon = File.Exists(trayIconPath) ? new Icon(trayIconPath) : null;
         _trayMenu.Items.Add("打开 SnowHalo", null, (_, _) => RestoreManager());
         _trayMenu.Items.Add("启动 Antigravity", null, async (_, _) =>
         {
@@ -49,7 +52,7 @@ internal sealed partial class ManagerWindow : Form
             catch (UserError err) { NoticeWindow.Display(err.Message, this); }
         });
         _trayMenu.Items.Add("退出 SnowHalo", null, (_, _) => ExitManager());
-        _tray = new NotifyIcon { Text = Program.AppName, Icon = Icon, ContextMenuStrip = _trayMenu, Visible = true };
+        _tray = new NotifyIcon { Text = Program.AppName, Icon = _trayIcon ?? Icon, ContextMenuStrip = _trayMenu, Visible = true };
         _tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) RestoreManager(); };
         _view.DefaultBackgroundColor = Color.Transparent;
         Controls.Add(_view);
@@ -271,6 +274,7 @@ internal sealed partial class ManagerWindow : Form
         {
             _tray.Visible = false;
             _tray.Dispose();
+            _trayIcon?.Dispose();
             _trayMenu.Dispose();
         }
         base.Dispose(disposing);

@@ -24,6 +24,7 @@
     <AssemblyMetadata Include="RepositoryUrl" Value="$(RepositoryUrl)" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3719.77" />
     <Content Include="$(ApplicationIcon)" Link="favicon.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\assets\brand\tray.ico" Link="tray.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <Target Name="BuildDesktopComponents" BeforeTargets="AssignTargetPaths" Condition="'$(DesignTimeBuild)' != 'true'">
     <Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\..\..\scripts\Build-Components.ps1&quot; -Architecture $(NativeArchitecture) -Configuration $(Configuration)" />
