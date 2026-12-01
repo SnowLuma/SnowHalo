@@ -44,28 +44,41 @@ internal sealed class SandboxManager
         var brainDir = Path.Combine(baseDir, "brain");
         if (!Directory.Exists(convDir)) return [];
 
-        var files = new DirectoryInfo(convDir)
-            .EnumerateFiles("*.pb")
-            .OrderByDescending(f => f.LastWriteTimeUtc)
-            .Take(limit);
+        var dirInfo = new DirectoryInfo(convDir);
+        var entries = dirInfo.EnumerateFiles("*.db")
+            .Concat(dirInfo.EnumerateFiles("*.pb"))
+            .GroupBy(f => Path.GetFileNameWithoutExtension(f.Name), StringComparer.OrdinalIgnoreCase)
+            .Select(g =>
+            {
+                var primary = g.OrderByDescending(f => f.LastWriteTimeUtc).First();
+                var wal = new FileInfo(primary.FullName + "-wal");
+                long totalBytes = primary.Length + (wal.Exists ? wal.Length : 0);
+                var updated = wal.Exists && wal.LastWriteTimeUtc > primary.LastWriteTimeUtc
+                    ? wal.LastWriteTimeUtc : primary.LastWriteTimeUtc;
+                return (Id: g.Key, File: primary, TotalBytes: totalBytes, UpdatedUtc: updated);
+            })
+            .OrderByDescending(x => x.UpdatedUtc)
+            .Take(limit)
+            .ToList();
 
-        var result = new List<ConversationContextInfo>();
-        foreach (var file in files)
+        if (entries.Count == 0) return [];
+        double scaleMax = Math.Max(entries.Max(x => x.TotalBytes), 20L * 1024 * 1024);
+
+        var result = new List<ConversationContextInfo>(entries.Count);
+        foreach (var item in entries)
         {
-            var id = Path.GetFileNameWithoutExtension(file.Name);
-            var brainPath = Path.Combine(brainDir, id);
+            var brainPath = Path.Combine(brainDir, item.Id);
             int artifacts = Directory.Exists(brainPath)
                 ? Directory.EnumerateFiles(brainPath, "*", SearchOption.TopDirectoryOnly).Count()
                 : 0;
-            // Empirical footprint ratio relative to a ~1.5 MB typical long conversation window
-            double pct = Math.Clamp(Math.Round(file.Length / 15000.0, 1), 1, 100);
+            double pct = Math.Clamp(Math.Round(item.TotalBytes / scaleMax * 100.0, 1), 1, 100);
             result.Add(new ConversationContextInfo(
-                id,
-                file.Length,
+                item.Id,
+                item.TotalBytes,
                 pct,
                 artifacts,
-                Directory.Exists(brainPath) ? brainPath : file.FullName,
-                new DateTimeOffset(file.LastWriteTimeUtc, TimeSpan.Zero)));
+                Directory.Exists(brainPath) ? brainPath : item.File.FullName,
+                new DateTimeOffset(item.UpdatedUtc, TimeSpan.Zero)));
         }
         return result;
     }

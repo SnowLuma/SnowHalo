@@ -105,6 +105,38 @@ internal sealed class AccountManager(string dataDirectory)
         return SaveFromRawJson(raw, customLabel);
     }
 
+    public void EnsureLiveAccountCaptured()
+    {
+        var raw = CredentialVault.ReadGenericCredential();
+        if (string.IsNullOrWhiteSpace(raw)) return;
+        try
+        {
+            if (JsonNode.Parse(raw) is not JsonObject credObj) return;
+            var email = GetStr(credObj, "id_token_email") ?? GetStr(credObj, "email") ?? ReadEmailFromAppStorage();
+            if (string.IsNullOrWhiteSpace(email)) return;
+
+            var accounts = ReadAccounts();
+            int idx = accounts.FindIndex(a => string.Equals(a.Email, email, StringComparison.OrdinalIgnoreCase));
+            var liveTokens = OAuthClient.ExtractTokens(credObj);
+            if (string.IsNullOrWhiteSpace(liveTokens.AccessToken) && string.IsNullOrWhiteSpace(liveTokens.RefreshToken))
+                return;
+
+            if (idx < 0)
+            {
+                SaveFromRawJson(raw, null);
+                return;
+            }
+
+            var storedTokens = OAuthClient.ExtractTokens(accounts[idx].Credential);
+            if (!string.Equals(storedTokens.RefreshToken, liveTokens.RefreshToken, StringComparison.Ordinal) ||
+                (!string.IsNullOrWhiteSpace(liveTokens.AccessToken) && string.IsNullOrWhiteSpace(storedTokens.AccessToken)))
+            {
+                SaveFromRawJson(raw, null);
+            }
+        }
+        catch { }
+    }
+
     public AccountSummaryView ImportAccount(string jsonInput, string? customLabel = null)
     {
         if (string.IsNullOrWhiteSpace(jsonInput))

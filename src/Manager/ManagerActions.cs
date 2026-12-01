@@ -8,6 +8,8 @@ internal sealed record Preferences(
     int BackgroundTransparency = 37,
     string? AntigravityExecutable = null,
     bool AutoStartPrompted = false,
+    bool ShortcutPrompted = false,
+    bool RestartOnSwitch = true,
     string? CustomBackground = null);
 
 internal sealed class ManagerActions(
@@ -22,6 +24,7 @@ internal sealed class ManagerActions(
     IProgress<int> updateProgress)
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private readonly DesktopShortcuts _shortcuts = new(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory));
     private readonly AppUpdates _updates = new();
     private CancellationTokenSource? _oauthCts;
     private string PreferencesPath => Path.Combine(dataDirectory, "preferences.json");
@@ -107,7 +110,9 @@ internal sealed class ManagerActions(
                 return new { accounts = accountManager.ListAccounts() };
             case "switch-account":
                 var swId = ReadGuid(request, "id");
-                var restart = request.TryGetProperty("restart", out var rs) && rs.ValueKind == JsonValueKind.True;
+                var restart = request.TryGetProperty("restart", out var rs) && rs.ValueKind is JsonValueKind.True or JsonValueKind.False
+                    ? rs.GetBoolean()
+                    : Preferences.RestartOnSwitch;
                 var email = accountManager.SwitchAccount(swId);
                 if (restart && runtime.Status.Running)
                 {
@@ -115,6 +120,28 @@ internal sealed class ManagerActions(
                     await runtime.RestartAsync(proxyStore.ProxyConfigPath);
                 }
                 return new { email, accounts = accountManager.ListAccounts(), live = accountManager.ReadLiveAccount() };
+            case "set-restart-on-switch":
+                var restartVal = request.TryGetProperty("enabled", out var rv) && rv.ValueKind == JsonValueKind.True;
+                SavePreferences(Preferences with { RestartOnSwitch = restartVal });
+                return Preferences;
+            case "create-shortcut":
+            case "repair-shortcut":
+                var clientExe = Preferences.AntigravityExecutable ?? AntigravityDesktop.FindExecutable();
+                proxyStore.SaveLaunchConfig(Preferences.AntigravityExecutable);
+                var ensured = _shortcuts.Ensure(proxyStore.ProxyConfigPath, clientExe);
+                if (request.TryGetProperty("prompted", out var pr) && pr.ValueKind == JsonValueKind.True)
+                    SavePreferences(Preferences with { ShortcutPrompted = true });
+                return new { shortcut = ensured, preferences = Preferences };
+            case "dismiss-shortcut-prompt":
+                SavePreferences(Preferences with { ShortcutPrompted = true });
+                return Preferences;
+            case "remove-shortcut":
+                return _shortcuts.Remove();
+            case "locate-shortcut":
+                var path = _shortcuts.Find()
+                    ?? throw new UserError("尚未创建桌面快捷方式，请先创建后再定位。");
+                DesktopLocator.Locate(path, "Antigravity (SnowHalo)", owner);
+                return true;
             case "probe-account-quota":
                 var qId = ReadGuid(request, "id");
                 var quota = await accountManager.ProbeQuotaAsync(qId, proxyStore.Read().Proxy);
@@ -168,16 +195,19 @@ internal sealed class ManagerActions(
     private async Task<object> StateAsync()
     {
         var proxyConfig = await Task.Run(() => proxyStore.Read());
+        await Task.Run(() => accountManager.EnsureLiveAccountCaptured());
         var live = await Task.Run(() => accountManager.ReadLiveAccount());
         var accounts = await Task.Run(() => accountManager.ListAccounts());
         var sandbox = await Task.Run(() => sandboxManager.GetStatus());
         var running = await runtime.RefreshAsync();
         var clientInfo = await Task.Run(() => AntigravityDesktop.InspectRuntime(Preferences.AntigravityExecutable));
+        var shortcut = await Task.Run(() => _shortcuts.Inspect(proxyStore.ProxyConfigPath, Preferences.AntigravityExecutable ?? clientInfo.Executable));
 
         return new
         {
             app = new { version = AppUpdates.CurrentVersion, installed = AppUpdates.Installed },
             client = new { executable = clientInfo.Executable, error = clientInfo.Error },
+            shortcut,
             running,
             proxyConfig,
             liveAccount = live,

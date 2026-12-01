@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import { ActionButton } from './common/ActionButton';
 import { LineInput } from './common/LineInput';
 import { PageHero } from './common/PageHero';
-import { StatusPill } from './common/StatusPill';
 
 interface Props {
   logs: string[];
@@ -33,12 +32,6 @@ export function LogsPage({ logs, busy, onRefresh, onClear }: Props) {
       <div className="logs-head">
         <PageHero
           title="日志"
-          meta={
-            <>
-              <StatusPill tone={logs.length > 0 ? 'live' : 'idle'} label={`共 ${logs.length} 条`} />
-              {(levelFilter !== 'ALL' || keyword) && <span className="muted-note">已筛选 {filtered.length} 条</span>}
-            </>
-          }
           actions={
             <>
               <ActionButton

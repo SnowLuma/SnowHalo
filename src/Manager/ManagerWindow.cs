@@ -35,7 +35,8 @@ internal sealed partial class ManagerWindow : Form
         _runtime.Changed += status => Reply(new { type = "running", running = status });
 
         Text = Program.AppName;
-        Size = new Size(1080, 720);
+        var area = Screen.FromPoint(Cursor.Position).WorkingArea;
+        Size = new Size(Math.Min(1240, Math.Max(900, area.Width - 48)), Math.Min(800, Math.Max(640, area.Height - 48)));
         MinimumSize = new Size(740, 560);
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Dpi;

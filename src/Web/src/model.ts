@@ -158,7 +158,15 @@ export interface Preferences {
   backgroundTransparency: number;
   antigravityExecutable: string | null;
   autoStartPrompted: boolean;
+  shortcutPrompted: boolean;
+  restartOnSwitch: boolean;
   customBackground: string | null;
+}
+
+export interface ShortcutStatus {
+  exists: boolean;
+  needsRepair: boolean;
+  path: string | null;
 }
 
 export type Appearance = Pick<Preferences, 'transparentBackground' | 'backgroundTransparency'>;
@@ -166,6 +174,7 @@ export type Appearance = Pick<Preferences, 'transparentBackground' | 'background
 export interface State {
   app: { version: string; installed: boolean };
   client: { executable: string | null; error: string | null };
+  shortcut: ShortcutStatus;
   running: Running;
   proxyConfig: SnowHaloProxyConfig;
   liveAccount: LiveAccount;

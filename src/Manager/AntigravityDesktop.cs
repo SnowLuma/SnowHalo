@@ -173,16 +173,15 @@ internal static class AntigravityDesktop
         if (baseName.Equals("node", StringComparison.OrdinalIgnoreCase)) return "Node";
         if (baseName.Equals("agy", StringComparison.OrdinalIgnoreCase)) return "Agent CLI";
         if (!baseName.Equals("Antigravity", StringComparison.OrdinalIgnoreCase)) return baseName;
-        if (depth == 0) return "主进程";
 
         var cmd = ReadProcessCommandLine(pid);
+        if (cmd.Contains("--type=crashpad-handler", StringComparison.OrdinalIgnoreCase)) return "崩溃监控";
         if (cmd.Contains("--type=gpu-process", StringComparison.OrdinalIgnoreCase)) return "GPU";
         if (cmd.Contains("--type=renderer", StringComparison.OrdinalIgnoreCase)) return "渲染";
-        if (cmd.Contains("--type=crashpad-handler", StringComparison.OrdinalIgnoreCase)) return "崩溃监控";
         if (cmd.Contains("network.mojom.NetworkService", StringComparison.OrdinalIgnoreCase)) return "网络服务";
         if (cmd.Contains("--type=utility", StringComparison.OrdinalIgnoreCase)) return "工具";
         if (cmd.Contains("--type=", StringComparison.OrdinalIgnoreCase)) return "子进程";
-        return "主窗口";
+        return depth == 0 ? "主进程" : "主窗口";
     }
 
     private static List<RawProc> SnapshotAllProcesses()

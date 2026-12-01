@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { windowAction } from '../bridge';
-import type { Appearance, Preferences, State } from '../model';
+import type { Appearance, Preferences, State, UpdateRelease } from '../model';
 import { FilePathLink } from './common/FilePathLink';
 
 interface Props {
@@ -9,12 +9,17 @@ interface Props {
   autoStartEnabled: boolean;
   client: State['client'];
   available: boolean;
+  update: UpdateRelease | null | undefined;
+  updatePercent: number;
   busy: string | null;
   back(): void;
   changeClient(action: 'pick-antigravity-path' | 'reset-antigravity-path'): void;
   changeAutoStart(enabled: boolean): void;
+  changeRestartOnSwitch(enabled: boolean): void;
   changeAppearance(value: Appearance): Promise<void>;
   changeBackground(action: 'pick-background' | 'reset-background'): void;
+  checkUpdate(): void;
+  downloadUpdate(): void;
   openDataDir(): void;
 }
 
@@ -24,12 +29,17 @@ export function PreferencesPage({
   autoStartEnabled,
   client,
   available,
+  update,
+  updatePercent,
   busy,
   back,
   changeClient,
   changeAutoStart,
+  changeRestartOnSwitch,
   changeAppearance,
   changeBackground,
+  checkUpdate,
+  downloadUpdate,
   openDataDir
 }: Props) {
   const { transparentBackground, backgroundTransparency, customBackground } = preferences;
@@ -64,6 +74,17 @@ export function PreferencesPage({
               <p className="preference-note">{client.error || '未检测到 Antigravity.exe'}</p>
             )}
           </div>
+          <label className="preference-row">
+            <span>切换账号后自动重启客户端</span>
+            <input
+              className="switch"
+              type="checkbox"
+              role="switch"
+              disabled={!!busy}
+              checked={preferences.restartOnSwitch}
+              onChange={(e) => changeRestartOnSwitch(e.currentTarget.checked)}
+            />
+          </label>
           <label className="preference-row">
             <span>开机自启动</span>
             <input
@@ -119,11 +140,25 @@ export function PreferencesPage({
       </section>
 
       <section className="preference-section">
-        <h2>关于</h2>
+        <h2>软件更新</h2>
         <div className="preference-options">
           <div className="preference-row">
-            <span>SnowHalo v{app.version}</span>
+            <span>SnowHalo v{app.version} · {app.installed ? '安装版' : '便携版'}</span>
+            <div className="client-actions">
+              <button disabled={!!busy} onClick={checkUpdate}>{busy === 'check-update' ? '正在检查…' : '检查更新'}</button>
+            </div>
           </div>
+          {update === null && <p className="preference-note" role="status">已是最新版本</p>}
+          {update && (
+            <div className="preference-row">
+              <span>新版本 {update.version} · {(update.size / 1024 / 1024).toFixed(1)} MB</span>
+              <div className="client-actions">
+                <button disabled={!!busy} onClick={downloadUpdate}>
+                  {busy === 'download-update' ? `正在下载 ${updatePercent}%` : '下载并打开'}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </section>
     </article>

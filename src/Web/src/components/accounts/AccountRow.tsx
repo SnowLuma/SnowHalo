@@ -6,8 +6,7 @@ import { QuotaBars } from './QuotaBars';
 interface Props {
   account: AccountSummary;
   busy: string | null;
-  restartOnSwitch: boolean;
-  onSwitch(id: string, restart: boolean): void;
+  onSwitch(id: string): void;
   onProbeQuota(id: string): void;
   onExport(id: string): void;
   onRename(account: AccountSummary): void;
@@ -17,7 +16,6 @@ interface Props {
 export function AccountRow({
   account: acc,
   busy,
-  restartOnSwitch,
   onSwitch,
   onProbeQuota,
   onExport,
@@ -25,15 +23,18 @@ export function AccountRow({
   onDelete
 }: Props) {
   return (
-    <div className="data-row">
+    <div
+      className={!acc.isCurrent ? 'data-row is-clickable' : 'data-row'}
+      onDoubleClick={() => { if (!acc.isCurrent && !busy) onSwitch(acc.id); }}
+    >
       <div className="data-row-head">
         <div className="data-row-main">
           <div className="data-row-title">
             <span>{acc.label}</span>
             {acc.isCurrent ? (
-              <StatusPill tone="live" label="当前" />
+              <StatusPill tone="live" label="当前使用" />
             ) : (
-              <StatusPill tone="idle" dot={false} label={acc.quota?.tier ?? acc.authMethod} />
+              <StatusPill tone="idle" label={acc.quota?.tier ?? acc.authMethod} />
             )}
             {acc.quota && !acc.quota.eligible && <StatusPill tone="bad" label="受限" />}
           </div>
@@ -50,7 +51,7 @@ export function AccountRow({
               size="small"
               disabled={!!busy}
               loading={busy === 'switch-account'}
-              onClick={() => onSwitch(acc.id, restartOnSwitch)}
+              onClick={() => onSwitch(acc.id)}
             >
               切换
             </ActionButton>

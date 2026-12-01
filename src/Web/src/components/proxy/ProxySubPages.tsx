@@ -54,7 +54,7 @@ export function ProxyConfigSubPage({ kind, config, busy, onBack, onSave, onDetec
   return (
     <SubPage
       title={titleMap[kind]}
-      backLabel="返回代理"
+      backLabel="返回网络"
       onBack={onBack}
       actions={
         <>

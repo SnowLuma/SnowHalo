@@ -2,7 +2,6 @@ import type { GoogleAvailabilityResult, ProxyProbeResult, SnowHaloProxyConfig, S
 import { ActionButton } from './common/ActionButton';
 import { PageHero } from './common/PageHero';
 import { SectionBlock } from './common/SectionBlock';
-import { StatusPill } from './common/StatusPill';
 import { DrillRow } from './common/SubPage';
 import { SwitchRow } from './common/SwitchRow';
 import { ProxyDiagnosticsPanel } from './proxy/ProxyDiagnosticsPanel';
@@ -15,19 +14,17 @@ interface Props {
   proxyProbe: ProxyProbeResult | null;
   onSaveConfig(cfg: SnowHaloProxyConfig): Promise<void>;
   onOpenSub(kind: ProxySubKind): void;
-  onOpenLogs(): void;
   onProbeProxy(): Promise<void>;
   onProbeGoogle(): Promise<void>;
 }
 
-export function ProxyPage({
+export function NetworkPage({
   state,
   busy,
   diag,
   proxyProbe,
   onSaveConfig,
   onOpenSub,
-  onOpenLogs,
   onProbeProxy,
   onProbeGoogle
 }: Props) {
@@ -37,13 +34,7 @@ export function ProxyPage({
   return (
     <div className="page-wrap">
       <PageHero
-        title="代理"
-        meta={
-          <StatusPill
-            tone={cfg.proxy.enabled ? 'live' : 'idle'}
-            label={cfg.proxy.enabled ? `${cfg.proxy.type.toUpperCase()} ${cfg.proxy.host}:${cfg.proxy.port}` : '直连'}
-          />
-        }
+        title="网络"
         actions={
           <>
             <ActionButton
@@ -65,7 +56,7 @@ export function ProxyPage({
         }
       />
 
-      <SectionBlock title="代理配置">
+      <SectionBlock title="代理与路由">
         <SwitchRow
           label="启用透明代理"
           checked={cfg.proxy.enabled}
@@ -87,15 +78,9 @@ export function ProxyPage({
         />
 
         <DrillRow
-          label="子进程与日志"
+          label="子进程与日志级别"
           summary={`${cfg.child_injection ? (cfg.child_injection_mode === 'all' ? '全部' : `过滤 ${cfg.target_processes.length} 项`) : '关闭'} · ${cfg.log_level.toUpperCase()}`}
           onClick={() => onOpenSub('proxy-injection')}
-        />
-
-        <DrillRow
-          label="运行日志"
-          summary="查看实时日志"
-          onClick={onOpenLogs}
         />
       </SectionBlock>
 

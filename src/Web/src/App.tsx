@@ -1,38 +1,49 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { send, subscribe, windowAction } from './bridge';
 import { AccountsPage } from './components/AccountsPage';
+import { AppTab } from './components/AppTab';
+import { ExtensionsPage } from './components/ExtensionsPage';
 import { LogsPage } from './components/LogsPage';
+import { NetworkPage } from './components/NetworkPage';
 import { OverviewPage } from './components/OverviewPage';
 import { PreferencesPage } from './components/PreferencesPage';
-import { ProxyPage } from './components/ProxyPage';
+import { ProcessesPage } from './components/ProcessesPage';
+import { SandboxTab } from './components/SandboxTab';
 import { TitleBar } from './components/TitleBar';
 import { ExportAccountSubPage, ImportAccountSubPage, RenameAccountSubPage } from './components/accounts/AccountSubPages';
 import { ActionButton } from './components/common/ActionButton';
 import { ProxyConfigSubPage, type ProxySubKind } from './components/proxy/ProxySubPages';
-import { SandboxConfigPage } from './components/sandbox/SandboxConfigPage';
 import type {
   AccountSummary,
   Appearance,
   CodeSandboxSettings,
+  ConversationContextInfo,
   GoogleAvailabilityResult,
   Preferences,
   ProxyProbeResult,
   Running,
   SandboxStatus,
+  ShortcutStatus,
   SnowHaloProxyConfig,
-  State
+  State,
+  UpdateRelease
 } from './model';
 import { useOperations } from './operations';
 
-type Tab = 'overview' | 'accounts' | 'proxy' | 'logs';
+type Tab = 'overview' | 'app' | 'accounts' | 'processes' | 'network' | 'sandbox' | 'extensions' | 'logs';
 const PROTOCOL_TABS: Record<string, Tab> = {
+  app: 'app',
   accounts: 'accounts',
-  proxy: 'proxy',
+  processes: 'processes',
+  network: 'network',
+  proxy: 'network',
+  sandbox: 'sandbox',
+  extensions: 'extensions',
   logs: 'logs'
 };
+
 type SubRoute =
   | null
-  | { kind: 'sandbox' }
   | { kind: ProxySubKind }
   | { kind: 'account-import' }
   | { kind: 'account-export'; email: string; json: string }
@@ -48,6 +59,8 @@ export function App() {
   const [diag, setDiag] = useState<GoogleAvailabilityResult | null>(null);
   const [proxyProbe, setProxyProbe] = useState<ProxyProbeResult | null>(null);
   const [logs, setLogs] = useState<string[]>([]);
+  const [update, setUpdate] = useState<UpdateRelease | null | undefined>(undefined);
+  const [updatePercent, setUpdatePercent] = useState(0);
 
   const maximizedRef = useRef(false);
   const latestRunning = useRef<Running | null>(null);
@@ -88,6 +101,7 @@ export function App() {
         latestRunning.current = data.running;
         setState((prev) => prev && { ...prev, running: data.running });
       }
+      if (data.type === 'update-progress') setUpdatePercent(data.percent);
       if (data.type === 'protocol') {
         setSettingsOpen(false);
         setSubRoute(null);
@@ -246,15 +260,29 @@ export function App() {
     });
   }
 
+  function createOrRepairShortcut(prompted = false) {
+    return run('shortcut', async () => {
+      const res = await send<{ shortcut: ShortcutStatus; preferences: Preferences }>('create-shortcut', { prompted });
+      setState((prev) => prev && { ...prev, shortcut: res.shortcut, preferences: res.preferences });
+      setToast({ message: '桌面快捷方式已就绪。' });
+    });
+  }
+
   const refreshLogs = async () => {
-    const res = await send<string[]>('read-logs');
-    setLogs(res);
+    setLogs(await send<string[]>('read-logs'));
   };
 
   const clearLogs = async () => {
     await run('clear-logs', async () => {
       setLogs(await send<string[]>('clear-logs'));
       setToast({ message: '已清空代理日志。' });
+    });
+  };
+
+  const refreshContexts = async () => {
+    await run('refresh-contexts', async () => {
+      const recentContexts = await send<ConversationContextInfo[]>('refresh-contexts');
+      setState((prev) => prev && { ...prev, sandbox: { ...prev.sandbox, recentContexts } });
     });
   };
 
@@ -271,7 +299,7 @@ export function App() {
     await run('probe-google', async () => {
       const res = await send<GoogleAvailabilityResult>('probe-google');
       setDiag(res);
-      setToast({ message: `连通性诊断完成：${res.antigravity.detail}` });
+      setToast({ message: res.antigravity.detail });
     });
   };
 
@@ -295,7 +323,7 @@ export function App() {
 
       <TitleBar
         settingsOpen={settingsOpen}
-        disabled={!state || !!busy}
+        disabled={!state || (!!busy && busy !== 'oauth-login')}
         settings={() => {
           if (!settingsOpen) triggerRef.current = document.activeElement as HTMLElement;
           setSettingsOpen((open) => !open);
@@ -323,9 +351,13 @@ export function App() {
               <div className="nav-tabs-inner">
                 {(
                   [
-                    ['overview', '概览'],
+                    ['overview', '概况'],
+                    ['app', '应用'],
                     ['accounts', '账号'],
-                    ['proxy', '代理'],
+                    ['processes', '进程'],
+                    ['network', '网络'],
+                    ['sandbox', '沙箱'],
+                    ['extensions', '扩展'],
                     ['logs', '日志']
                   ] as const
                 ).map(([id, title]) => (
@@ -363,9 +395,47 @@ export function App() {
                     }
                     onProbeGoogle={() => void probeGoogle()}
                     onNavigateTab={setTab}
-                    onOpenSandbox={() => openSubRoute({ kind: 'sandbox' })}
-                    onSaveProxyConfig={saveProxyConfig}
-                    onSaveCodeSandbox={saveCodeSandbox}
+                  />
+                </section>
+              )}
+
+              {tab === 'app' && (
+                <section key="app" role="tabpanel" className="tab-panel">
+                  <AppTab
+                    state={state}
+                    busy={busy}
+                    onLaunch={() =>
+                      void run('launch', async () => {
+                        const msg = await send<string>('launch-antigravity');
+                        setToast({ message: msg });
+                      })
+                    }
+                    onRestart={() =>
+                      void run('restart', async () => {
+                        const msg = await send<string>('restart-antigravity');
+                        setToast({ message: msg });
+                      })
+                    }
+                    onStop={() =>
+                      void run('stop', async () => {
+                        const msg = await send<string>('stop-antigravity');
+                        setToast({ message: msg });
+                      })
+                    }
+                    onChangeClient={(action) =>
+                      void run('client-path', async () => {
+                        if (await send<boolean>(action)) await refresh();
+                      })
+                    }
+                    onCreateShortcut={() => void createOrRepairShortcut(false)}
+                    onLocateShortcut={() => void run('locate-shortcut', () => send('locate-shortcut'))}
+                    onRemoveShortcut={() =>
+                      void run('shortcut', async () => {
+                        const shortcut = await send<ShortcutStatus>('remove-shortcut');
+                        setState((prev) => prev && { ...prev, shortcut });
+                        setToast({ message: '已删除桌面快捷方式。' });
+                      })
+                    }
                   />
                 </section>
               )}
@@ -375,13 +445,14 @@ export function App() {
                   <AccountsPage
                     state={state}
                     busy={busy}
-                    onCapture={async (label) => {
-                      await run('capture-account', async () => {
-                        const res = await send<{ accounts: State['accounts']; live: State['liveAccount'] }>('capture-account', { label });
+                    onOAuthLogin={async () => {
+                      await run('oauth-login', async () => {
+                        const res = await send<{ account: AccountSummary; accounts: State['accounts']; live: State['liveAccount'] }>('oauth-login');
                         setState((p) => p && { ...p, accounts: res.accounts, liveAccount: res.live });
-                        setToast({ message: '已捕获并保存当前登录账号。' });
+                        setToast({ message: `OAuth 登录成功：${res.account.email}` });
                       });
                     }}
+                    onCancelOAuth={() => void send('cancel-oauth-login')}
                     onOpenImport={() => openSubRoute({ kind: 'account-import' })}
                     onOpenExport={(acc) => {
                       void run('export-account', async () => {
@@ -397,36 +468,72 @@ export function App() {
                         setToast({ message: '已移除该账号记录。' });
                       });
                     }}
-                    onSwitch={async (id, restart) => {
+                    onSwitch={async (id) => {
                       await run('switch-account', async () => {
-                        const res = await send<{ email: string; accounts: State['accounts']; live: State['liveAccount'] }>('switch-account', { id, restart });
+                        const res = await send<{ email: string; accounts: State['accounts']; live: State['liveAccount'] }>('switch-account', {
+                          id,
+                          restart: state.preferences.restartOnSwitch
+                        });
                         setState((p) => p && { ...p, accounts: res.accounts, liveAccount: res.live });
-                        setToast({ message: `已切换至账号 ${res.email}` });
+                        setToast({ message: `已切换至 ${res.email}` });
                       });
                     }}
                     onProbeQuota={async (id) => {
                       await run(`quota-${id}`, async () => {
                         const res = await send<{ accounts: State['accounts'] }>('probe-account-quota', { id });
                         setState((p) => p && { ...p, accounts: res.accounts });
-                        setToast({ message: '已更新账号订阅与模型配额状态。' });
+                        setToast({ message: '已更新配额状态。' });
                       });
                     }}
                   />
                 </section>
               )}
 
-              {tab === 'proxy' && (
-                <section key="proxy" role="tabpanel" className="tab-panel">
-                  <ProxyPage
+              {tab === 'processes' && (
+                <section key="processes" role="tabpanel" className="tab-panel">
+                  <ProcessesPage
+                    running={state.running}
+                    busy={busy}
+                    onRefresh={() => void run('refresh', refresh)}
+                  />
+                </section>
+              )}
+
+              {tab === 'network' && (
+                <section key="network" role="tabpanel" className="tab-panel">
+                  <NetworkPage
                     state={state}
                     busy={busy}
                     diag={diag}
                     proxyProbe={proxyProbe}
                     onSaveConfig={saveProxyConfig}
                     onOpenSub={(kind) => openSubRoute({ kind })}
-                    onOpenLogs={() => setTab('logs')}
                     onProbeProxy={probeProxy}
                     onProbeGoogle={probeGoogle}
+                  />
+                </section>
+              )}
+
+              {tab === 'sandbox' && (
+                <section key="sandbox" role="tabpanel" className="tab-panel">
+                  <SandboxTab
+                    sandbox={state.sandbox}
+                    proxyConfig={state.proxyConfig}
+                    busy={busy}
+                    onSaveCodeSandbox={saveCodeSandbox}
+                    onSaveProxyConfig={saveProxyConfig}
+                  />
+                </section>
+              )}
+
+              {tab === 'extensions' && (
+                <section key="extensions" role="tabpanel" className="tab-panel">
+                  <ExtensionsPage
+                    proxyConfig={state.proxyConfig}
+                    contexts={state.sandbox.recentContexts}
+                    busy={busy}
+                    onSaveProxyConfig={saveProxyConfig}
+                    onRefreshContexts={refreshContexts}
                   />
                 </section>
               )}
@@ -443,17 +550,6 @@ export function App() {
               )}
             </div>
           </div>
-        )}
-
-        {state && !settingsOpen && subRoute?.kind === 'sandbox' && (
-          <SandboxConfigPage
-            sandbox={state.sandbox}
-            proxyConfig={state.proxyConfig}
-            busy={busy}
-            onBack={goBack}
-            onSaveCodeSandbox={saveCodeSandbox}
-            onSaveProxyConfig={saveProxyConfig}
-          />
         )}
 
         {state && !settingsOpen && (subRoute?.kind === 'proxy-server' || subRoute?.kind === 'proxy-routing' || subRoute?.kind === 'proxy-injection') && (
@@ -515,6 +611,8 @@ export function App() {
               autoStartEnabled={state.autoStartEnabled}
               client={state.client}
               available={state.backdropAvailable}
+              update={update}
+              updatePercent={updatePercent}
               busy={busy}
               back={goBack}
               changeClient={(action) =>
@@ -523,11 +621,28 @@ export function App() {
                 })
               }
               changeAutoStart={(enabled) => void changeAutoStart(enabled)}
+              changeRestartOnSwitch={(enabled) =>
+                void run('restart-on-switch', async () => {
+                  const preferences = await send<Preferences>('set-restart-on-switch', { enabled });
+                  setState((prev) => prev && { ...prev, preferences });
+                })
+              }
               changeAppearance={changeAppearance}
               changeBackground={(action) =>
                 void run('background', async () => {
                   const prefs = await send<Preferences | null>(action);
                   if (prefs) setState((c) => c && { ...c, preferences: prefs });
+                })
+              }
+              checkUpdate={() =>
+                void run('check-update', async () => {
+                  setUpdate(await send<UpdateRelease | null>('check-update'));
+                })
+              }
+              downloadUpdate={() =>
+                void run('download-update', async () => {
+                  setUpdatePercent(0);
+                  await send('download-update');
                 })
               }
               openDataDir={() => void send('open-data-dir')}
@@ -543,6 +658,31 @@ export function App() {
               <div className="modal-actions">
                 <ActionButton disabled={!!busy} onClick={() => void changeAutoStart(false, true)}>暂不</ActionButton>
                 <ActionButton variant="primary" disabled={!!busy} onClick={() => void changeAutoStart(true, true)}>开启</ActionButton>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {state && state.preferences.autoStartPrompted && !state.preferences.shortcutPrompted && (
+          <div className="modal-backdrop" role="presentation">
+            <div className="modal-dialog" role="dialog" aria-modal="true">
+              <h2>创建桌面快捷方式</h2>
+              <p>是否在桌面创建带透明代理与无限制沙盒的 Antigravity 快捷方式？</p>
+              <div className="modal-actions">
+                <ActionButton
+                  disabled={!!busy}
+                  onClick={() =>
+                    void run('shortcut', async () => {
+                      const preferences = await send<Preferences>('dismiss-shortcut-prompt');
+                      setState((prev) => prev && { ...prev, preferences });
+                    })
+                  }
+                >
+                  暂不
+                </ActionButton>
+                <ActionButton variant="primary" disabled={!!busy} onClick={() => void createOrRepairShortcut(true)}>
+                  创建
+                </ActionButton>
               </div>
             </div>
           </div>
