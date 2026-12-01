@@ -34,8 +34,13 @@ internal static class Program
     {
         using var stop = new CancellationTokenSource();
         _ = manager.Handle;
-        var listener = ManagerActivation.ListenAsync(manager, stop.Token);
+        var listener = Task.Run(() => ManagerActivation.ListenAsync(manager, stop.Token));
         try { Application.Run(manager); }
-        finally { stop.Cancel(); listener.GetAwaiter().GetResult(); }
+        finally
+        {
+            stop.Cancel();
+            try { listener.Wait(1000); }
+            catch (AggregateException) { }
+        }
     }
 }

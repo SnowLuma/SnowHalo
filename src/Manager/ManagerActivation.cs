@@ -22,15 +22,22 @@ internal static class ManagerActivation
         {
             try
             {
-                await using var pipe = new NamedPipeServerStream(
-                    PipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
-                await pipe.WaitForConnectionAsync(cancellationToken);
+                using var pipe = new NamedPipeServerStream(
+                    PipeName,
+                    PipeDirection.In,
+                    NamedPipeServerStream.MaxAllowedServerInstances,
+                    PipeTransmissionMode.Byte,
+                    PipeOptions.Asynchronous);
+                await pipe.WaitForConnectionAsync(cancellationToken).ConfigureAwait(false);
+                using var readCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                readCts.CancelAfter(1000);
                 using var reader = new StreamReader(pipe, Encoding.UTF8, leaveOpen: true);
-                var uri = await reader.ReadLineAsync(cancellationToken);
+                var uri = await reader.ReadLineAsync(readCts.Token).ConfigureAwait(false);
                 window.RequestActivation(string.IsNullOrWhiteSpace(uri) ? null : uri);
             }
-            catch (OperationCanceledException) { break; }
-            catch (IOException) { }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { break; }
+            catch (OperationCanceledException) { }
+            catch (Exception error) when (error is IOException or ObjectDisposedException) { }
         }
     }
 }

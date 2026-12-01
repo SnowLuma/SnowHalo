@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import icon from '../../../../assets/brand/favicon.ico';
+import icon from '../../../../assets/brand/icon-mark.svg';
 import { subscribe, windowAction } from '../bridge';
 
 export function TitleBar({ settingsOpen, disabled, settings }: { settingsOpen: boolean; disabled: boolean; settings(): void }) {

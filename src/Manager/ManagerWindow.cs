@@ -269,6 +269,7 @@ internal sealed partial class ManagerWindow : Form
     {
         if (disposing)
         {
+            _tray.Visible = false;
             _tray.Dispose();
             _trayMenu.Dispose();
         }

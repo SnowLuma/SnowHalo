@@ -6,77 +6,102 @@ interface Props {
   onNavigateTab(tab: 'app' | 'accounts' | 'processes' | 'network' | 'sandbox' | 'extensions'): void;
 }
 
+function avgOf(values: number[], fallback: number) {
+  return values.length ? Math.round(values.reduce((s, v) => s + v, 0) / values.length) : fallback;
+}
+
+function buildSmoothPath(pts: Array<{ x: number; y: number }>) {
+  if (pts.length === 0) return '';
+  if (pts.length === 1) return `M ${pts[0].x.toFixed(1)},${pts[0].y.toFixed(1)}`;
+  let d = `M ${pts[0].x.toFixed(1)},${pts[0].y.toFixed(1)}`;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[i];
+    const p1 = pts[i + 1];
+    const cx = ((p0.x + p1.x) / 2).toFixed(1);
+    d += ` C ${cx},${p0.y.toFixed(1)} ${cx},${p1.y.toFixed(1)} ${p1.x.toFixed(1)},${p1.y.toFixed(1)}`;
+  }
+  return d;
+}
+
 export function OverviewMetrics({ state, diag, onNavigateTab }: Props) {
-  const { proxyConfig, liveAccount, accounts, sandbox, running, shortcut } = state;
+  const { proxyConfig, liveAccount, accounts, sandbox, running } = state;
   const activeAccount = accounts.find((a) => a.isCurrent);
   const cs = sandbox.codeSandbox;
+  const models = activeAccount?.quota?.models ?? [];
 
-  const avgQuota = activeAccount?.quota?.models.length
-    ? Math.round(activeAccount.quota.models.reduce((s, m) => s + m.remainingPercent, 0) / activeAccount.quota.models.length)
-    : null;
+  const avgQuota = models.length ? avgOf(models.map((m) => m.remainingPercent), 0) : null;
   const quotaRingPct = avgQuota ?? (liveAccount.signedIn ? 100 : 0);
 
-  const rOuter = 34;
-  const cOuter = 2 * Math.PI * rOuter;
-  const quotaOffset = cOuter * (1 - quotaRingPct / 100);
+  const geminiAvg = avgOf(
+    models.filter((m) => m.displayName.toLowerCase().includes('gemini')).map((m) => m.remainingPercent),
+    liveAccount.signedIn ? 80 : 0
+  );
+  const claudeAvg = avgOf(
+    models.filter((m) => m.displayName.toLowerCase().includes('claude')).map((m) => m.remainingPercent),
+    liveAccount.signedIn ? 80 : 0
+  );
 
-  const isUnrestricted = proxyConfig.unrestricted_sandbox && !cs.enableTerminalSandbox && cs.permissionPreset === 'AGENT_PERMISSION_PRESET_TURBO';
-  const sandboxLayerPct = (proxyConfig.unrestricted_sandbox ? 55 : 15) + (!cs.enableTerminalSandbox ? 45 : 15);
+  // Donut geometry (centered r=44)
+  const rMain = 44;
+  const cMain = 2 * Math.PI * rMain;
+  const quotaOffset = cMain * (1 - quotaRingPct / 100);
+
+  const isUnrestricted =
+    proxyConfig.unrestricted_sandbox && !cs.enableTerminalSandbox && cs.permissionPreset === 'AGENT_PERMISSION_PRESET_TURBO';
   const totalProcs = running.processes.length;
   const injectedProcs = running.processes.filter((p) => p.injected).length;
   const injectedPct = totalProcs > 0 ? Math.round((injectedProcs / totalProcs) * 100) : 0;
 
-  const rMid = 23;
-  const cMid = 2 * Math.PI * rMid;
-  const outerSandboxOffset = cOuter * (1 - Math.min(100, sandboxLayerPct) / 100);
-  const innerProcOffset = cMid * (1 - injectedPct / 100);
+  const rShieldOuter = 44;
+  const cShieldOuter = 2 * Math.PI * rShieldOuter;
+  const rShieldInner = 30;
+  const cShieldInner = 2 * Math.PI * rShieldInner;
+  const sandboxOpenPct = isUnrestricted ? 100 : (proxyConfig.unrestricted_sandbox ? 55 : 22) + (!cs.enableTerminalSandbox ? 38 : 12);
+  const outerSandboxOffset = cShieldOuter * (1 - Math.min(100, sandboxOpenPct) / 100);
+  const innerProcOffset = cShieldInner * (1 - injectedPct / 100);
 
-  const ctxSamples = sandbox.recentContexts.slice(0, 8);
+  // Smooth Context Curve
+  const ctxSamples = sandbox.recentContexts.slice(0, 10);
   const maxCtx = Math.max(1, ...ctxSamples.map((c) => c.contextPercent));
   const ctxPoints = (ctxSamples.length > 0 ? ctxSamples : [{ id: '0', contextPercent: 0 }, { id: '1', contextPercent: 0 }])
     .map((item, idx, arr) => {
       const x = arr.length === 1 ? 160 : 18 + (idx / (arr.length - 1)) * 284;
-      const y = 62 - (ctxSamples.length > 0 ? (item.contextPercent / maxCtx) * 46 : 0);
-      return { x, y, pct: item.contextPercent, id: item.id };
+      const y = 108 - (ctxSamples.length > 0 ? (item.contextPercent / maxCtx) * 82 : 0);
+      return { x, y, id: item.id };
     });
-  const linePts = ctxPoints.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
-  const lastX = ctxPoints[ctxPoints.length - 1].x.toFixed(1);
-  const fullAreaPath = `M ${ctxPoints[0].x.toFixed(1)},66 L ${ctxPoints.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' L ')} L ${lastX},66 Z`;
+  const splinePath = buildSmoothPath(ctxPoints);
+  const areaPath = `${splinePath} L ${ctxPoints[ctxPoints.length - 1].x.toFixed(1)},114 L ${ctxPoints[0].x.toFixed(1)},114 Z`;
 
-  const proxyNodeColor = proxyConfig.proxy.enabled ? '#23595e' : '#8da1ab';
-  const cloudNodeColor = diag?.antigravity.state === 'ok' ? '#1b6d54' : diag?.antigravity.state === 'blocked' ? '#902c40' : '#5a9498';
+  // Topology colors
+  const proxyActive = proxyConfig.proxy.enabled;
+  const cloudColor = diag?.antigravity.state === 'ok' ? '#1b6d54' : diag?.antigravity.state === 'blocked' ? '#902c40' : '#4a909a';
 
-  // Process Constellation (Chart 5)
-  const procNodes = running.processes.slice(0, 8);
-  const renderCount = running.processes.filter((p) => p.role === '渲染').length;
-  const lsCount = running.processes.filter((p) => p.name.toLowerCase() === 'language_server').length;
+  // Constellation nodes (up to 11 processes across two orbits)
+  const procNodes = running.processes.slice(0, 11);
 
-  // 5-Axis Readiness Radar (Chart 6): Quota / Auth / Proxy / Sandbox / Extension
-  const geminiModels = activeAccount?.quota?.models.filter((m) => m.displayName.toLowerCase().includes('gemini')) ?? [];
-  const claudeModels = activeAccount?.quota?.models.filter((m) => m.displayName.toLowerCase().includes('claude')) ?? [];
-  const geminiAvg = geminiModels.length ? Math.round(geminiModels.reduce((s, m) => s + m.remainingPercent, 0) / geminiModels.length) : (liveAccount.signedIn ? 80 : 15);
-  const claudeAvg = claudeModels.length ? Math.round(claudeModels.reduce((s, m) => s + m.remainingPercent, 0) / claudeModels.length) : (liveAccount.signedIn ? 80 : 15);
+  // 5-Axis Radar
   const radarVals = [
-    liveAccount.signedIn ? 95 : 20,
-    geminiAvg,
-    claudeAvg,
-    proxyConfig.proxy.enabled ? (diag?.antigravity.state === 'ok' ? 100 : 75) : 35,
-    proxyConfig.unrestricted_sandbox ? 100 : 50
+    liveAccount.signedIn ? 95 : 18,
+    Math.max(12, geminiAvg),
+    Math.max(12, claudeAvg),
+    proxyActive ? (diag?.antigravity.state === 'ok' ? 100 : 76) : 34,
+    proxyConfig.unrestricted_sandbox ? 100 : 48
   ];
   const radarLabels = ['凭据', 'Gemini', 'Claude', '代理', '沙盒'];
-  const radarPt = (idx: number, val: number) => {
+  const radarPt = (idx: number, val: number, rMax = 43) => {
     const angle = (-90 + idx * 72) * (Math.PI / 180);
-    const radius = 32 * (Math.max(15, val) / 100);
-    return { x: 46 + radius * Math.cos(angle), y: 46 + radius * Math.sin(angle) };
+    const radius = rMax * (val / 100);
+    return { x: 160 + radius * Math.cos(angle), y: 70 + radius * Math.sin(angle) };
   };
   const radarPoly = radarVals.map((v, i) => {
     const p = radarPt(i, v);
     return `${p.x.toFixed(1)},${p.y.toFixed(1)}`;
   }).join(' ');
-  const radarGridPoly = [0, 1, 2, 3, 4].map((i) => {
-    const p = radarPt(i, 100);
-    return `${p.x.toFixed(1)},${p.y.toFixed(1)}`;
-  }).join(' ');
+  const radarGrid = (pct: number) =>
+    [0, 1, 2, 3, 4].map((i) => {
+      const p = radarPt(i, pct);
+      return `${p.x.toFixed(1)},${p.y.toFixed(1)}`;
+    }).join(' ');
 
   return (
     <div className="visual-deck">
@@ -84,186 +109,231 @@ export function OverviewMetrics({ state, diag, onNavigateTab }: Props) {
       <button type="button" className="visual-block" onClick={() => onNavigateTab('network')}>
         <div className="visual-head">
           <span>网络拓扑</span>
-          <strong className="mono">{proxyConfig.proxy.enabled ? `${proxyConfig.proxy.host}:${proxyConfig.proxy.port}` : '直连'}</strong>
+          <strong className="mono">{proxyActive ? `${proxyConfig.proxy.host}:${proxyConfig.proxy.port}` : '直连'}</strong>
         </div>
-        <div className="visual-canvas" style={{ display: 'grid', gap: 4 }}>
-          <svg className="visual-topo" viewBox="0 0 320 76" aria-hidden="true">
-            <line x1="44" y1="32" x2="148" y2="32" stroke={proxyNodeColor} strokeWidth="2.4" strokeDasharray={proxyConfig.proxy.enabled ? 'none' : '5 5'} />
-            <line x1="172" y1="32" x2="276" y2="32" stroke={cloudNodeColor} strokeWidth="2.4" strokeDasharray={diag ? 'none' : '5 5'} />
-            <circle cx="34" cy="32" r="9.5" fill="none" stroke="#23595e" strokeWidth="2.4" />
-            <circle cx="34" cy="32" r="3.8" fill="#23595e" />
-            <circle cx="160" cy="32" r="12" fill={proxyConfig.proxy.enabled ? '#23595e' : 'none'} stroke={proxyNodeColor} strokeWidth="2.4" />
-            {proxyConfig.proxy.enabled && <circle cx="160" cy="32" r="4" fill="#ffffff" />}
-            <circle cx="286" cy="32" r="9.5" fill="none" stroke={cloudNodeColor} strokeWidth="2.4" />
-            <circle cx="286" cy="32" r="3.8" fill={cloudNodeColor} />
-            <text x="34" y="61" textAnchor="middle" fontSize="11" fill="#4a5e6c">客户端</text>
-            <text x="160" y="61" textAnchor="middle" fontSize="11" fill="#4a5e6c">{proxyConfig.proxy.enabled ? proxyConfig.proxy_rules.dns_mode === 'fake_ip' ? 'Fake-IP' : '代理' : '直连'}</text>
-            <text x="286" y="61" textAnchor="middle" fontSize="11" fill="#4a5e6c">{diag?.egress.ok ? diag.egress.country : 'CloudCode'}</text>
-          </svg>
-        </div>
-        <div className="visual-legend">
-          <span><i className="leg-dot is-ok" />IPv6 {proxyConfig.proxy_rules.ipv6_mode}</span>
-          <span><i className="leg-dot is-mid" />{diag?.egress.ok ? diag.egress.ip : `${proxyConfig.proxy_rules.allowed_ports.length || '全'} 端口`}</span>
-        </div>
+        <svg className="visual-svg" viewBox="0 0 320 132" aria-hidden="true">
+          <defs>
+            <linearGradient id="shTopoFlow" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0%" stopColor="#1d6c75" />
+              <stop offset="50%" stopColor={proxyActive ? '#298994' : '#7d95a0'} />
+              <stop offset="100%" stopColor={cloudColor} />
+            </linearGradient>
+          </defs>
+          <path d="M 46 58 Q 103 38 160 58" fill="none" stroke="url(#shTopoFlow)" strokeWidth="2.5" strokeDasharray={proxyActive ? undefined : '5 5'} />
+          <path d="M 160 58 Q 217 78 274 58" fill="none" stroke={cloudColor} strokeWidth="2.5" strokeDasharray={diag ? undefined : '5 5'} opacity="0.85" />
+          <circle cx="46" cy="58" r="18" fill="#23595e12" />
+          <circle cx="46" cy="58" r="10" fill="#ffffffcc" stroke="#1d6c75" strokeWidth="2.5" />
+          <circle cx="46" cy="58" r="3.6" fill="#1d6c75" />
+
+          <circle cx="160" cy="58" r="22" fill={proxyActive ? '#23595e18' : 'none'} />
+          <circle cx="160" cy="58" r="13" fill={proxyActive ? '#1d6c75' : '#ffffffcc'} stroke={proxyActive ? '#1d6c75' : '#7d95a0'} strokeWidth="2.5" />
+          {proxyActive && <circle cx="160" cy="58" r="4.5" fill="#ffffff" />}
+
+          <circle cx="274" cy="58" r="18" fill={`${cloudColor}18`} />
+          <circle cx="274" cy="58" r="10" fill="#ffffffcc" stroke={cloudColor} strokeWidth="2.5" />
+          <circle cx="274" cy="58" r="3.6" fill={cloudColor} />
+
+          <text x="46" y="100" textAnchor="middle" className="svg-cap">客户端</text>
+          <text x="160" y="100" textAnchor="middle" className="svg-cap">{proxyActive ? (proxyConfig.proxy_rules.dns_mode === 'fake_ip' ? 'Fake-IP' : '代理') : '直连'}</text>
+          <text x="274" y="100" textAnchor="middle" className="svg-cap">{diag?.egress.ok ? diag.egress.country : 'CloudCode'}</text>
+        </svg>
       </button>
 
-      {/* 2. Account Quota Donut */}
+      {/* 2. Account Quota Donut + Model Bars */}
       <button type="button" className="visual-block" onClick={() => onNavigateTab('accounts')}>
         <div className="visual-head">
-          <span>账号配额</span>
-          <strong className="mono">{liveAccount.email ? liveAccount.email.split('@')[0] : '未登录'}</strong>
+          <span>模型配额</span>
+          <strong className="mono">{avgQuota !== null ? `${avgQuota}%` : liveAccount.signedIn ? '在线' : '未登录'}</strong>
         </div>
-        <div className="visual-canvas">
-          <svg className="visual-donut" viewBox="0 0 88 88" aria-hidden="true">
-            <g transform="rotate(-90 44 44)">
-              <circle className="visual-donut-track" cx="44" cy="44" r={rOuter} />
-              <circle className="visual-donut-fill" cx="44" cy="44" r={rOuter} strokeDasharray={cOuter} strokeDashoffset={quotaOffset} />
-            </g>
-            <text className="visual-donut-num" x="44" y="44">
-              {avgQuota !== null ? `${avgQuota}%` : liveAccount.signedIn ? '在线' : '--'}
+        <svg className="visual-svg" viewBox="0 0 320 132" aria-hidden="true">
+          <defs>
+            <linearGradient id="shQuotaGrad" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stopColor="#32a4b0" />
+              <stop offset="100%" stopColor="#1b5d64" />
+            </linearGradient>
+          </defs>
+          <g transform="translate(82 66)">
+            <circle r={rMain} fill="none" stroke="#334c601c" strokeWidth="7" />
+            <circle
+              r={rMain}
+              fill="none"
+              stroke="url(#shQuotaGrad)"
+              strokeWidth="7"
+              strokeLinecap="round"
+              strokeDasharray={cMain}
+              strokeDashoffset={quotaOffset}
+              transform="rotate(-90)"
+            />
+            <text y="1" className="svg-big-num" textAnchor="middle" dominantBaseline="central">
+              {avgQuota !== null ? `${avgQuota}%` : liveAccount.signedIn ? 'ON' : '--'}
             </text>
-          </svg>
-          <div className="visual-stat-col">
-            <strong>{activeAccount?.quota?.tier ?? (liveAccount.signedIn ? '已同步' : '待登录')}</strong>
-            <small>{accounts.length} 个账号</small>
-            <small>{activeAccount?.quota ? `${activeAccount.quota.models.length} 模型` : '自动同步'}</small>
-          </div>
-        </div>
-        <div className="visual-legend">
-          <span><i className={`leg-dot ${liveAccount.signedIn ? 'is-ok' : ''}`} />{liveAccount.hasRefreshToken ? '无感续期' : '访问令牌'}</span>
-          {activeAccount?.quota && <span><i className="leg-dot is-mid" />{activeAccount.quota.statusText}</span>}
-        </div>
+          </g>
+
+          <g transform="translate(154 44)">
+            <text x="0" y="0" className="svg-cap">Gemini</text>
+            <text x="140" y="0" textAnchor="end" className="svg-val mono">{geminiAvg}%</text>
+            <rect x="0" y="8" width="140" height="6" rx="3" fill="#334c601c" />
+            <rect x="0" y="8" width={Math.max(4, (140 * geminiAvg) / 100)} height="6" rx="3" fill="#23595e" />
+
+            <text x="0" y="34" className="svg-cap">Claude</text>
+            <text x="140" y="34" textAnchor="end" className="svg-val mono">{claudeAvg}%</text>
+            <rect x="0" y="42" width="140" height="6" rx="3" fill="#334c601c" />
+            <rect x="0" y="42" width={Math.max(4, (140 * claudeAvg) / 100)} height="6" rx="3" fill="#4c9da4" />
+          </g>
+        </svg>
       </button>
 
-      {/* 3. Sandbox & Injection Concentric Ring */}
+      {/* 3. Sandbox & Injection Dual Ring */}
       <button type="button" className="visual-block" onClick={() => onNavigateTab('sandbox')}>
         <div className="visual-head">
-          <span>沙盒注入</span>
-          <strong>{isUnrestricted ? '无限制' : cs.enableTerminalSandbox ? '终端沙盒' : '自定义'}</strong>
+          <span>沙盒策略</span>
+          <strong>{isUnrestricted ? '无限制' : cs.enableTerminalSandbox ? '终端隔离' : '自定义'}</strong>
         </div>
-        <div className="visual-canvas">
-          <svg className="visual-donut" viewBox="0 0 88 88" aria-hidden="true">
-            <g transform="rotate(-90 44 44)">
-              <circle className="visual-donut-track" cx="44" cy="44" r={rOuter} />
-              <circle className="visual-donut-fill" cx="44" cy="44" r={rOuter} strokeDasharray={cOuter} strokeDashoffset={outerSandboxOffset} />
-              <circle className="visual-donut-track" cx="44" cy="44" r={rMid} strokeWidth="4.5" />
-              <circle className="visual-donut-sub" cx="44" cy="44" r={rMid} strokeDasharray={cMid} strokeDashoffset={innerProcOffset} />
-            </g>
-            <text className="visual-donut-num" x="44" y="44" style={{ fontSize: 12 }}>
-              {totalProcs > 0 ? `${injectedProcs}/${totalProcs}` : '待命'}
+        <svg className="visual-svg" viewBox="0 0 320 132" aria-hidden="true">
+          <g transform="translate(160 66)">
+            {Array.from({ length: 12 }, (_, idx) => {
+              const a = (idx * 30 * Math.PI) / 180;
+              return (
+                <line
+                  key={idx}
+                  x1={(54 * Math.cos(a)).toFixed(1)}
+                  y1={(54 * Math.sin(a)).toFixed(1)}
+                  x2={(58 * Math.cos(a)).toFixed(1)}
+                  y2={(58 * Math.sin(a)).toFixed(1)}
+                  stroke="#334c6028"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                />
+              );
+            })}
+            <circle r={rShieldOuter} fill="none" stroke="#334c601c" strokeWidth="6.5" />
+            <circle
+              r={rShieldOuter}
+              fill="none"
+              stroke="#23595e"
+              strokeWidth="6.5"
+              strokeLinecap="round"
+              strokeDasharray={cShieldOuter}
+              strokeDashoffset={outerSandboxOffset}
+              transform="rotate(-90)"
+            />
+            <circle r={rShieldInner} fill="none" stroke="#334c6018" strokeWidth="4.5" />
+            <circle
+              r={rShieldInner}
+              fill="none"
+              stroke="#5aa4aa"
+              strokeWidth="4.5"
+              strokeLinecap="round"
+              strokeDasharray={cShieldInner}
+              strokeDashoffset={innerProcOffset}
+              transform="rotate(-90)"
+            />
+            <text y="1" className="svg-mid-num" textAnchor="middle" dominantBaseline="central">
+              {totalProcs > 0 ? `${injectedProcs}/${totalProcs}` : isUnrestricted ? '直通' : '隔离'}
             </text>
-          </svg>
-          <div className="visual-stat-col">
-            <strong>{proxyConfig.unrestricted_sandbox ? '旁路已开启' : '默认隔离'}</strong>
-            <small>终端沙盒 {cs.enableTerminalSandbox ? '开' : '关'}</small>
-            <small>{totalProcs > 0 ? `已注入 ${injectedProcs}/${totalProcs}` : '未启动'}</small>
-          </div>
-        </div>
-        <div className="visual-legend">
-          <span><i className={`leg-dot ${proxyConfig.unrestricted_sandbox ? 'is-ok' : ''}`} />旁路 {proxyConfig.unrestricted_sandbox ? '开' : '关'}</span>
-          <span><i className={`leg-dot ${injectedProcs > 0 ? 'is-mid' : ''}`} />子进程 {proxyConfig.child_injection ? '继承' : '关'}</span>
-        </div>
+          </g>
+        </svg>
       </button>
 
-      {/* 4. Context Dotted Curve */}
+      {/* 4. Context Smooth Spline */}
       <button type="button" className="visual-block" onClick={() => onNavigateTab('extensions')}>
         <div className="visual-head">
           <span>上下文负载</span>
-          <strong>{sandbox.recentContexts.length} 会话</strong>
+          <strong className="mono">{sandbox.recentContexts.length} 会话</strong>
         </div>
-        <div className="visual-canvas" style={{ display: 'grid', gap: 4 }}>
-          <svg className="visual-bars" viewBox="0 0 320 76" aria-hidden="true">
-            <defs>
-              <linearGradient id="ctxGrad" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="#23595e" stopOpacity="0.22" />
-                <stop offset="100%" stopColor="#23595e" stopOpacity="0" />
-              </linearGradient>
-            </defs>
-            <line x1="12" y1="66" x2="308" y2="66" stroke="#334c6024" strokeWidth="1" />
-            {ctxSamples.length > 0 && <path d={fullAreaPath} fill="url(#ctxGrad)" />}
-            <polyline fill="none" stroke={ctxSamples.length > 0 ? '#5a9498' : '#334c6030'} strokeWidth="2" strokeLinejoin="round" points={linePts} />
-            {ctxPoints.map((pt, idx) => (
+        <svg className="visual-svg" viewBox="0 0 320 132" aria-hidden="true">
+          <defs>
+            <linearGradient id="shCtxArea" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#287a84" stopOpacity="0.28" />
+              <stop offset="100%" stopColor="#287a84" stopOpacity="0.01" />
+            </linearGradient>
+          </defs>
+          {[32, 72, 114].map((y) => (
+            <line key={y} x1="16" y1={y} x2="304" y2={y} stroke="#334c6018" strokeWidth="1" strokeDasharray={y === 114 ? undefined : '3 4'} />
+          ))}
+          {ctxSamples.length > 0 && <path d={areaPath} fill="url(#shCtxArea)" />}
+          <path d={splinePath} fill="none" stroke={ctxSamples.length > 0 ? '#236a72' : '#334c6030'} strokeWidth="2.4" strokeLinecap="round" />
+          {ctxPoints.map((pt, idx) => (
+            <g key={pt.id + idx}>
+              {idx === 0 && ctxSamples.length > 0 && <circle cx={pt.x} cy={pt.y} r="7.5" fill="#23595e22" />}
               <circle
-                key={pt.id + idx}
                 cx={pt.x}
                 cy={pt.y}
-                r={idx === 0 && ctxSamples.length > 0 ? 4.2 : 3.2}
-                fill={idx === 0 && ctxSamples.length > 0 ? '#23595e' : ctxSamples.length > 0 ? '#ffffff' : '#334c6040'}
-                stroke="#23595e"
+                r={idx === 0 && ctxSamples.length > 0 ? 4 : 3}
+                fill={idx === 0 && ctxSamples.length > 0 ? '#1d5d64' : '#ffffff'}
+                stroke="#236a72"
                 strokeWidth="2"
               />
-            ))}
-          </svg>
-        </div>
-        <div className="visual-legend">
-          <span><i className="leg-dot is-ok" />Markdown {proxyConfig.extensions?.markdown_context_menu !== false ? '开' : '关'}</span>
-          <span><i className="leg-dot is-mid" />{ctxSamples[0] ? `${ctxSamples[0].id.slice(0, 6)} · ${ctxSamples[0].contextPercent.toFixed(0)}%` : '无记录'}</span>
-        </div>
+            </g>
+          ))}
+        </svg>
       </button>
 
-      {/* 5. Process Constellation Star SVG */}
+      {/* 5. Process Constellation */}
       <button type="button" className="visual-block" onClick={() => onNavigateTab('processes')}>
         <div className="visual-head">
           <span>进程星图</span>
-          <strong>{totalProcs > 0 ? `${totalProcs} 个进程` : '未运行'}</strong>
+          <strong className="mono">{totalProcs > 0 ? `${totalProcs} 进程` : '未运行'}</strong>
         </div>
-        <div className="visual-canvas">
-          <svg className="visual-donut" viewBox="0 0 88 88" aria-hidden="true">
-            <circle cx="44" cy="44" r="30" fill="none" stroke="#334c6020" strokeDasharray="3 3" strokeWidth="1.2" />
-            {(procNodes.length > 0 ? procNodes : [{ pid: 0, injected: false }]).map((p, i, arr) => {
-              const a = (-90 + (i / Math.max(1, arr.length)) * 360) * (Math.PI / 180);
-              const x = 44 + 30 * Math.cos(a);
-              const y = 44 + 30 * Math.sin(a);
-              return (
-                <g key={p.pid + '-' + i}>
-                  {procNodes.length > 0 && <line x1="44" y1="44" x2={x} y2={y} stroke={p.injected ? '#23595e' : '#94a7b0'} strokeWidth="1.4" />}
-                  <circle cx={x} cy={y} r={procNodes.length > 0 ? 4.2 : 3} fill={p.injected ? '#23595e' : procNodes.length > 0 ? '#ffffff' : '#334c6030'} stroke={p.injected ? '#23595e' : '#5a9498'} strokeWidth="1.8" />
-                </g>
-              );
-            })}
-            <circle cx="44" cy="44" r="7" fill={running.running ? '#23595e' : '#8da1ab'} />
-          </svg>
-          <div className="visual-stat-col">
-            <strong>{running.running ? `主 PID ${running.mainPid ?? '-'}` : '等待启动'}</strong>
-            <small>渲染 {renderCount} · LS {lsCount}</small>
-            <small>{injectedProcs > 0 ? `已注入 ${injectedProcs} 个` : '点击查看进程树'}</small>
-          </div>
-        </div>
-        <div className="visual-legend">
-          <span><i className={`leg-dot ${running.running ? 'is-ok' : ''}`} />{running.running ? '活动' : '空闲'}</span>
-          <span><i className={`leg-dot ${shortcut.exists ? 'is-mid' : ''}`} />快捷方式 {shortcut.exists ? '已建' : '未建'}</span>
-        </div>
+        <svg className="visual-svg" viewBox="0 0 320 132" aria-hidden="true">
+          <circle cx="160" cy="66" r="46" fill="none" stroke="#334c601c" strokeDasharray="3 4" strokeWidth="1.2" />
+          <circle cx="160" cy="66" r="27" fill="none" stroke="#334c6016" strokeWidth="1" />
+          {(procNodes.length > 0 ? procNodes : [{ pid: 0, injected: false }]).map((p, i, arr) => {
+            const orbitR = i % 2 === 0 ? 46 : 33;
+            const a = (-90 + (i / Math.max(1, arr.length)) * 360) * (Math.PI / 180);
+            const x = 160 + orbitR * Math.cos(a);
+            const y = 66 + orbitR * Math.sin(a);
+            return (
+              <g key={p.pid + '-' + i}>
+                {procNodes.length > 0 && (
+                  <line x1="160" y1="66" x2={x} y2={y} stroke={p.injected ? '#1d6c75' : '#8da3ad'} strokeWidth="1.4" opacity="0.85" />
+                )}
+                {p.injected && <circle cx={x} cy={y} r="8" fill="#1d6c7524" />}
+                <circle
+                  cx={x}
+                  cy={y}
+                  r={procNodes.length > 0 ? 4.4 : 3}
+                  fill={p.injected ? '#1d6c75' : procNodes.length > 0 ? '#ffffff' : '#334c6030'}
+                  stroke={p.injected ? '#1d6c75' : '#5f8b93'}
+                  strokeWidth="1.8"
+                />
+              </g>
+            );
+          })}
+          <circle cx="160" cy="66" r="14" fill={running.running ? '#1d6c7518' : 'none'} />
+          <circle cx="160" cy="66" r="7.5" fill={running.running ? '#1d6c75' : '#8da1ab'} />
+        </svg>
       </button>
 
-      {/* 6. 5-Axis Readiness Radar SVG */}
+      {/* 6. 5-Axis Readiness Radar */}
       <button type="button" className="visual-block" onClick={() => onNavigateTab('app')}>
         <div className="visual-head">
-          <span>能力雷达</span>
-          <strong>{Math.round(radarVals.reduce((s, v) => s + v, 0) / radarVals.length)} 分</strong>
+          <span>状态雷达</span>
+          <strong className="mono">{Math.round(radarVals.reduce((s, v) => s + v, 0) / radarVals.length)}</strong>
         </div>
-        <div className="visual-canvas">
-          <svg className="visual-donut" viewBox="0 0 92 92" aria-hidden="true">
-            <polygon points={radarGridPoly} fill="none" stroke="#334c6028" strokeWidth="1.2" />
-            {[0, 1, 2, 3, 4].map((i) => {
-              const p = radarPt(i, 100);
-              return <line key={i} x1="46" y1="46" x2={p.x} y2={p.y} stroke="#334c6020" strokeWidth="1" />;
-            })}
-            <polygon points={radarPoly} fill="#23595e28" stroke="#23595e" strokeWidth="2" strokeLinejoin="round" />
-            {radarVals.map((v, i) => {
-              const p = radarPt(i, v);
-              return <circle key={radarLabels[i]} cx={p.x} cy={p.y} r="2.8" fill="#23595e" />;
-            })}
-          </svg>
-          <div className="visual-stat-col">
-            <strong>Gemini {geminiAvg}% / Claude {claudeAvg}%</strong>
-            <small>凭据 · 模型 · 代理 · 沙盒</small>
-            <small>日志 {proxyConfig.log_level.toUpperCase()}</small>
-          </div>
-        </div>
-        <div className="visual-legend">
-          <span><i className="leg-dot is-ok" />Gemini {geminiAvg}%</span>
-          <span><i className="leg-dot is-mid" />Claude {claudeAvg}%</span>
-        </div>
+        <svg className="visual-svg" viewBox="0 0 320 132" aria-hidden="true">
+          {[33, 66, 100].map((pct) => (
+            <polygon key={pct} points={radarGrid(pct)} fill="none" stroke="#334c601c" strokeWidth="1.1" />
+          ))}
+          {[0, 1, 2, 3, 4].map((i) => {
+            const p = radarPt(i, 100);
+            return <line key={i} x1="160" y1="70" x2={p.x} y2={p.y} stroke="#334c601c" strokeWidth="1" />;
+          })}
+          <polygon points={radarPoly} fill="#23595e30" stroke="#1e6e77" strokeWidth="2.2" strokeLinejoin="round" />
+          {radarVals.map((v, i) => {
+            const p = radarPt(i, v);
+            const lp = radarPt(i, 100, 56);
+            const anchor = Math.abs(lp.x - 160) < 6 ? 'middle' : lp.x > 160 ? 'start' : 'end';
+            return (
+              <g key={radarLabels[i]}>
+                <circle cx={p.x} cy={p.y} r="3.2" fill="#1e6e77" />
+                <text x={lp.x} y={lp.y} textAnchor={anchor} dominantBaseline="central" className="svg-cap">
+                  {radarLabels[i]}
+                </text>
+              </g>
+            );
+          })}
+        </svg>
       </button>
     </div>
   );
