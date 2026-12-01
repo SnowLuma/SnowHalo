@@ -37,15 +37,12 @@ inline bool ShouldSkipModule(HMODULE mod) {
     if (!len) return true;
     std::wstring_view sv(path, len);
     auto slash = sv.find_last_of(L"\\/");
-    auto base = slash == std::wstring_view::npos ? sv : sv.substr(slash + 1);
-    if (_wcsicmp(std::wstring(base).c_str(), L"ntdll.dll") == 0 ||
-        _wcsicmp(std::wstring(base).c_str(), L"kernel32.dll") == 0 ||
-        _wcsicmp(std::wstring(base).c_str(), L"kernelbase.dll") == 0 ||
-        _wcsicmp(std::wstring(base).c_str(), L"ws2_32.dll") == 0 ||
-        _wcsicmp(std::wstring(base).c_str(), L"mswsock.dll") == 0) {
-        return true;
-    }
-    return false;
+    const wchar_t* base = slash == std::wstring_view::npos ? path : path + slash + 1;
+    return _wcsicmp(base, L"ntdll.dll") == 0 ||
+           _wcsicmp(base, L"kernel32.dll") == 0 ||
+           _wcsicmp(base, L"kernelbase.dll") == 0 ||
+           _wcsicmp(base, L"ws2_32.dll") == 0 ||
+           _wcsicmp(base, L"mswsock.dll") == 0;
 }
 
 inline std::string ModuleBaseNameLower(HMODULE mod) {
@@ -75,7 +72,7 @@ inline void* FindHookFor(const char* importDll, const char* symbol, void* curren
                 continue;
         }
         if (e.origPtr && !*e.origPtr && currentFn && currentFn != e.hookFn) {
-            *e.origPtr = currentFn;
+            InterlockedCompareExchangePointer(e.origPtr, currentFn, nullptr);
         }
         return e.hookFn;
     }
@@ -152,7 +149,7 @@ inline FARPROC WINAPI HookedGetProcAddress(HMODULE mod, LPCSTR procName) {
             if (!k32) continue;
         }
         if (e.origPtr && !*e.origPtr && reinterpret_cast<void*>(realFn) != e.hookFn) {
-            *e.origPtr = reinterpret_cast<void*>(realFn);
+            InterlockedCompareExchangePointer(e.origPtr, reinterpret_cast<void*>(realFn), nullptr);
         }
         replacement = e.hookFn;
         break;
@@ -234,6 +231,7 @@ inline void PatchThunks(BYTE* base, const char* importDll, DWORD namesRva, DWORD
 inline void PatchModule(HMODULE mod) {
     if (ShouldSkipModule(mod)) return;
     auto base = reinterpret_cast<BYTE*>(mod);
+    bool lockHeld = false;
     __try {
         auto dos = reinterpret_cast<IMAGE_DOS_HEADER*>(base);
         if (dos->e_magic != IMAGE_DOS_SIGNATURE) return;
@@ -241,6 +239,7 @@ inline void PatchModule(HMODULE mod) {
         if (nt->Signature != IMAGE_NT_SIGNATURE) return;
 
         AcquireSRWLockShared(&g_lock);
+        lockHeld = true;
         auto imports = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
         if (imports.VirtualAddress && imports.Size) {
             auto entry = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(base + imports.VirtualAddress);
@@ -259,9 +258,10 @@ inline void PatchModule(HMODULE mod) {
                 }
             }
         }
+        lockHeld = false;
         ReleaseSRWLockShared(&g_lock);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        ReleaseSRWLockShared(&g_lock);
+        if (lockHeld) ReleaseSRWLockShared(&g_lock);
     }
 }
 } // namespace Detail

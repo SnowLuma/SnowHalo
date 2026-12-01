@@ -1,6 +1,7 @@
 #pragma once
 #include "ProxyConfig.h"
 #include <windows.h>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -10,9 +11,33 @@ namespace SnowHalo {
 class ProxyLogger {
     inline static CRITICAL_SECTION cs_{};
     inline static bool csReady_ = false;
-    inline static int minLevel_ = 1; // 0=debug, 1=info, 2=warn, 3=error, 4=off
+    inline static std::atomic<int> minLevel_{1}; // 0=debug, 1=info, 2=warn, 3=error, 4=off
     inline static std::wstring logPath_;
     inline static std::string procTag_;
+    inline static HANDLE logFile_ = INVALID_HANDLE_VALUE;
+    inline static DWORD writesSinceCheck_ = 0;
+
+    static HANDLE EnsureLogHandleLocked() {
+        if (logFile_ != INVALID_HANDLE_VALUE) {
+            if (++writesSinceCheck_ >= 128) {
+                writesSinceCheck_ = 0;
+                LARGE_INTEGER sz{};
+                if (GetFileSizeEx(logFile_, &sz) && sz.QuadPart > 5LL * 1024 * 1024) {
+                    CloseHandle(logFile_);
+                    logFile_ = INVALID_HANDLE_VALUE;
+                    std::wstring rotated = logPath_ + L".1";
+                    MoveFileExW(logPath_.c_str(), rotated.c_str(), MOVEFILE_REPLACE_EXISTING);
+                }
+            }
+        }
+        if (logFile_ == INVALID_HANDLE_VALUE && !logPath_.empty()) {
+            logFile_ = CreateFileW(logPath_.c_str(), FILE_APPEND_DATA,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            writesSinceCheck_ = 0;
+        }
+        return logFile_;
+    }
 
     static int ParseLevel(const std::string& level) {
         if (level == "debug" || level == "trace") return 0;
@@ -38,7 +63,7 @@ public:
             InitializeCriticalSection(&cs_);
             csReady_ = true;
         }
-        minLevel_ = ParseLevel(logLevel);
+        minLevel_.store(ParseLevel(logLevel), std::memory_order_relaxed);
         auto dir = GetDataDirectory();
         if (!dir.empty()) {
             auto logDir = dir + L"\\logs";
@@ -50,11 +75,21 @@ public:
     }
 
     static void SetLevel(const std::string& logLevel) {
-        minLevel_ = ParseLevel(logLevel);
+        minLevel_.store(ParseLevel(logLevel), std::memory_order_relaxed);
+    }
+
+    static void Shutdown() {
+        if (!csReady_) return;
+        EnterCriticalSection(&cs_);
+        if (logFile_ != INVALID_HANDLE_VALUE) {
+            CloseHandle(logFile_);
+            logFile_ = INVALID_HANDLE_VALUE;
+        }
+        LeaveCriticalSection(&cs_);
     }
 
     static void Write(int level, const char* levelName, const std::string& message) {
-        if (level < minLevel_ || logPath_.empty() || !csReady_) return;
+        if (level < minLevel_.load(std::memory_order_relaxed) || logPath_.empty() || !csReady_) return;
         SYSTEMTIME st{};
         GetLocalTime(&st);
         char line[2048];
@@ -70,23 +105,12 @@ public:
         payload.push_back('\n');
 
         EnterCriticalSection(&cs_);
-        HANDLE file = CreateFileW(logPath_.c_str(), FILE_APPEND_DATA,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        HANDLE file = EnsureLogHandleLocked();
         if (file != INVALID_HANDLE_VALUE) {
-            LARGE_INTEGER sz{};
-            if (GetFileSizeEx(file, &sz) && sz.QuadPart > 5LL * 1024 * 1024) {
-                CloseHandle(file);
-                std::wstring rotated = logPath_ + L".1";
-                MoveFileExW(logPath_.c_str(), rotated.c_str(), MOVEFILE_REPLACE_EXISTING);
-                file = CreateFileW(logPath_.c_str(), FILE_APPEND_DATA,
-                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                    nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-            }
-            if (file != INVALID_HANDLE_VALUE) {
-                DWORD written{};
-                WriteFile(file, payload.data(), static_cast<DWORD>(payload.size()), &written, nullptr);
-                CloseHandle(file);
+            DWORD written{};
+            if (!WriteFile(file, payload.data(), static_cast<DWORD>(payload.size()), &written, nullptr)) {
+                CloseHandle(logFile_);
+                logFile_ = INVALID_HANDLE_VALUE;
             }
         }
         LeaveCriticalSection(&cs_);

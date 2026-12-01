@@ -1,0 +1,108 @@
+.agy-composer-footer [data-testid="permissions-selector-trigger"] { display: none !important; }
+.sh-tools { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.sh-sb-btn {
+  display: inline-flex; align-items: center; gap: 4px; height: 24px;
+  padding: 0 7px; border: 0; border-radius: 9999px; background: transparent;
+  color: var(--color-muted-foreground, var(--color-secondary-foreground, currentColor));
+  font-family: inherit; font-size: 12px; font-weight: 500;
+  line-height: 1; white-space: nowrap; cursor: pointer; user-select: none;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.sh-sb-btn:hover, .sh-sb-btn[aria-expanded="true"] {
+  background: var(--color-accent, rgba(255, 255, 255, 0.06));
+  color: var(--color-foreground, currentColor);
+}
+.sh-sb-btn.is-unrestricted {
+  color: var(--color-foreground, currentColor);
+}
+.sh-ctx-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; padding: 0; border: 0; border-radius: 9999px;
+  background: transparent; color: var(--color-muted-foreground, currentColor);
+  cursor: pointer; user-select: none;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.sh-ctx-btn:hover, .sh-ctx-btn[aria-expanded="true"] {
+  background: var(--color-accent, rgba(255, 255, 255, 0.06));
+  color: var(--color-foreground, currentColor);
+}
+.sh-popover {
+  position: fixed; z-index: 1000001; min-width: 232px; max-width: 300px;
+  padding: 5px; border-radius: 10px;
+  border: 1px solid var(--color-border, rgba(255, 255, 255, 0.09));
+  background: var(--color-popover, #151618);
+  color: var(--color-popover-foreground, rgba(244, 244, 245, 0.92));
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.52);
+  font-family: inherit;
+  font-size: 12px;
+}
+.sh-popover.is-light {
+  background: var(--color-popover, #ffffff);
+  color: var(--color-popover-foreground, #18181b);
+  border-color: var(--color-border, rgba(0, 0, 0, 0.09));
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+}
+.sh-pop-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; padding: 5px 8px 6px; font-size: 11.5px; font-weight: 500;
+  color: var(--color-muted-foreground, rgba(161, 161, 170, 0.72));
+  border-bottom: 1px solid var(--color-border, rgba(255, 255, 255, 0.06));
+  margin-bottom: 3px;
+}
+.sh-pop-head.is-flat {
+  padding: 4px 8px 5px; font-weight: 400;
+  border-bottom: 0; margin-bottom: 1px;
+}
+.sh-popover.is-light .sh-pop-head {
+  color: var(--color-muted-foreground, #71717a);
+  border-bottom-color: var(--color-border, rgba(0, 0, 0, 0.07));
+}
+.sh-opt {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  width: 100%; padding: 5.5px 8px; border: 0; border-radius: 6px; margin-bottom: 1px;
+  background: transparent; color: inherit; font-family: inherit;
+  text-align: left; cursor: pointer; transition: background-color 100ms ease;
+}
+.sh-opt:last-child { margin-bottom: 0; }
+.sh-opt:hover, .sh-opt.is-active:hover { background: var(--color-accent, rgba(255, 255, 255, 0.06)); }
+.sh-popover.is-light .sh-opt:hover, .sh-popover.is-light .sh-opt.is-active:hover {
+  background: var(--color-accent, rgba(0, 0, 0, 0.045));
+}
+.sh-opt-main {
+  display: flex; align-items: baseline; gap: 6px;
+  min-width: 0; white-space: nowrap; overflow: hidden;
+}
+.sh-opt-main strong {
+  font-size: 12.5px; font-weight: 450; line-height: 1.35;
+  color: var(--color-popover-foreground, rgba(244, 244, 245, 0.84));
+}
+.sh-opt.is-active .sh-opt-main strong {
+  font-weight: 600; color: var(--color-foreground, #ffffff);
+}
+.sh-popover.is-light .sh-opt-main strong { color: var(--color-popover-foreground, #27272a); }
+.sh-popover.is-light .sh-opt.is-active .sh-opt-main strong { color: var(--color-foreground, #09090b); }
+.sh-opt-main small {
+  font-size: 12px; font-weight: 400; line-height: 1.35;
+  color: var(--color-muted-foreground, rgba(161, 161, 170, 0.62));
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.sh-popover.is-light .sh-opt-main small {
+  color: var(--color-muted-foreground, #71717a);
+}
+.sh-check { flex-shrink: 0; color: var(--color-foreground, rgba(244, 244, 245, 0.92)); opacity: .92; }
+.sh-ctx-summary { padding: 6px 8px 8px; display: grid; gap: 8px; }
+.sh-ctx-kv { display: grid; gap: 4px; }
+.sh-ctx-kv-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  font-size: 11.5px;
+}
+.sh-ctx-kv-row > span:first-child {
+  color: var(--color-muted-foreground, rgba(161, 161, 170, 0.88));
+}
+.sh-ctx-bar {
+  height: 4px; border-radius: 999px;
+  background: var(--color-muted, rgba(128, 128, 128, 0.22));
+  overflow: hidden;
+}
+.sh-ctx-bar > span { display: block; height: 100%; border-radius: 999px; transition: width 220ms ease; }
+.sh-mono { font-family: var(--font-mono, ui-monospace, SFMono-Regular, Consolas, monospace); font-variant-numeric: tabular-nums; }

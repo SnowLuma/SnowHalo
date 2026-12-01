@@ -138,8 +138,13 @@ export function App() {
       if (y >= h - corner) return { hit: left ? 16 : 17, cursor: left ? 'nesw-resize' : 'nwse-resize' };
       return { hit: left ? 10 : 11, cursor: 'ew-resize' };
     };
+    let lastCursor = '';
     const onMove = (e: PointerEvent) => {
-      document.documentElement.style.cursor = hitAt(e.clientX, e.clientY)?.cursor ?? '';
+      const nextCursor = hitAt(e.clientX, e.clientY)?.cursor ?? '';
+      if (nextCursor !== lastCursor) {
+        lastCursor = nextCursor;
+        document.documentElement.style.cursor = nextCursor;
+      }
     };
     const onDown = (e: PointerEvent) => {
       if (e.button !== 0) return;
@@ -303,6 +308,13 @@ export function App() {
     });
   };
 
+  const runClientAction = (name: string, action: 'launch-antigravity' | 'restart-antigravity' | 'stop-antigravity') => {
+    void run(name, async () => {
+      const msg = await send<string>(action);
+      setToast({ message: msg });
+    });
+  };
+
   const notice = loadError || state?.client.error || state?.running.error;
 
   return (
@@ -375,24 +387,9 @@ export function App() {
                     state={state}
                     busy={busy}
                     diag={diag}
-                    onLaunch={() =>
-                      void run('launch', async () => {
-                        const msg = await send<string>('launch-antigravity');
-                        setToast({ message: msg });
-                      })
-                    }
-                    onRestart={() =>
-                      void run('restart', async () => {
-                        const msg = await send<string>('restart-antigravity');
-                        setToast({ message: msg });
-                      })
-                    }
-                    onStop={() =>
-                      void run('stop', async () => {
-                        const msg = await send<string>('stop-antigravity');
-                        setToast({ message: msg });
-                      })
-                    }
+                    onLaunch={() => runClientAction('launch', 'launch-antigravity')}
+                    onRestart={() => runClientAction('restart', 'restart-antigravity')}
+                    onStop={() => runClientAction('stop', 'stop-antigravity')}
                     onProbeGoogle={() => void probeGoogle()}
                     onNavigateTab={setTab}
                   />
@@ -404,24 +401,9 @@ export function App() {
                   <AppTab
                     state={state}
                     busy={busy}
-                    onLaunch={() =>
-                      void run('launch', async () => {
-                        const msg = await send<string>('launch-antigravity');
-                        setToast({ message: msg });
-                      })
-                    }
-                    onRestart={() =>
-                      void run('restart', async () => {
-                        const msg = await send<string>('restart-antigravity');
-                        setToast({ message: msg });
-                      })
-                    }
-                    onStop={() =>
-                      void run('stop', async () => {
-                        const msg = await send<string>('stop-antigravity');
-                        setToast({ message: msg });
-                      })
-                    }
+                    onLaunch={() => runClientAction('launch', 'launch-antigravity')}
+                    onRestart={() => runClientAction('restart', 'restart-antigravity')}
+                    onStop={() => runClientAction('stop', 'stop-antigravity')}
                     onChangeClient={(action) =>
                       void run('client-path', async () => {
                         if (await send<boolean>(action)) await refresh();

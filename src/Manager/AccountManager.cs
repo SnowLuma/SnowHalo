@@ -212,6 +212,7 @@ internal sealed class AccountManager(string dataDirectory)
         if (accounts.RemoveAll(a => a.Id == accountId) == 0)
             throw new UserError("找不到指定的账号记录。");
         WriteAccounts(accounts);
+        _probeLocks.TryRemove(accountId, out _);
     }
 
     public string SwitchAccount(Guid accountId)
@@ -719,8 +720,8 @@ internal sealed class AccountManager(string dataDirectory)
         LocalFiles.WriteText(AccountsPath, JsonSerializer.Serialize(accounts, JsonOptions));
 
     private static string? TryGetStr(JsonElement el, string key) =>
-        el.TryGetProperty(key, out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
+        LocalFiles.ReadJsonString(el, key);
 
     private static string? GetStr(JsonObject? obj, string key) =>
-        obj?[key] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
+        LocalFiles.ReadJsonString(obj, key);
 }

@@ -30,7 +30,9 @@
     <Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\..\..\scripts\Build-Components.ps1&quot; -Architecture $(NativeArchitecture) -Configuration $(Configuration)" />
     <ItemGroup>
       <_WebAsset Include="..\Web\dist\**\*" />
+      <_ShellAsset Include="..\..\build\native-$(NativeArchitecture)\$(Configuration)\resources\**\*" />
       <Content Include="@(_WebAsset)" Link="wwwroot\%(_WebAsset.RecursiveDir)%(_WebAsset.Filename)%(_WebAsset.Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+      <Content Include="@(_ShellAsset)" Link="resources\%(_ShellAsset.RecursiveDir)%(_ShellAsset.Filename)%(_ShellAsset.Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
       <Content Include="..\..\build\native-$(NativeArchitecture)\$(Configuration)\SnowHaloLauncher.exe" Link="SnowHaloLauncher.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
       <Content Include="..\..\build\native-$(NativeArchitecture)\$(Configuration)\SnowHaloShell.dll" Link="SnowHaloShell.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     </ItemGroup>

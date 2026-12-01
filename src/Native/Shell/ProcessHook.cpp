@@ -2,6 +2,7 @@
 #include "HookEngine.h"
 #include "../Common/ProxyLogger.h"
 #include <algorithm>
+#include <atomic>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -11,6 +12,7 @@ namespace {
 std::mutex g_cfgMutex;
 ProxyConfig g_cfg;
 std::wstring g_selfDllPath;
+std::atomic<bool> g_unrestrictedSandbox{true};
 
 BOOL(WINAPI* g_origCreateProcessW)(LPCWSTR, LPWSTR, LPSECURITY_ATTRIBUTES, LPSECURITY_ATTRIBUTES, BOOL, DWORD, LPVOID, LPCWSTR, LPSTARTUPINFOW, LPPROCESS_INFORMATION) = nullptr;
 BOOL(WINAPI* g_origCreateProcessA)(LPCSTR, LPSTR, LPSECURITY_ATTRIBUTES, LPSECURITY_ATTRIBUTES, BOOL, DWORD, LPVOID, LPCSTR, LPSTARTUPINFOA, LPPROCESS_INFORMATION) = nullptr;
@@ -18,24 +20,8 @@ BOOL(WINAPI* g_origCreateProcessAsUserW)(HANDLE, LPCWSTR, LPWSTR, LPSECURITY_ATT
 BOOL(WINAPI* g_origUpdateProcThreadAttribute)(LPPROC_THREAD_ATTRIBUTE_LIST, DWORD, DWORD_PTR, PVOID, SIZE_T, PVOID, PSIZE_T) = nullptr;
 BOOL(WINAPI* g_origSetInformationJobObject)(HANDLE, JOBOBJECTINFOCLASS, LPVOID, DWORD) = nullptr;
 
-ULONGLONG g_lastCfgCheckTick = 0;
-FILETIME g_lastCfgMtime{};
-
-bool IsUnrestrictedSandbox() {
-    std::lock_guard lock(g_cfgMutex);
-    ULONGLONG now = GetTickCount64();
-    if (now - g_lastCfgCheckTick >= 1500) {
-        g_lastCfgCheckTick = now;
-        auto path = GetDefaultProxyConfigPath();
-        WIN32_FILE_ATTRIBUTE_DATA fad{};
-        if (!path.empty() && GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad) &&
-            (fad.ftLastWriteTime.dwLowDateTime != g_lastCfgMtime.dwLowDateTime ||
-             fad.ftLastWriteTime.dwHighDateTime != g_lastCfgMtime.dwHighDateTime)) {
-            g_lastCfgMtime = fad.ftLastWriteTime;
-            g_cfg = LoadProxyConfig(path);
-        }
-    }
-    return g_cfg.unrestrictedSandbox;
+inline bool IsUnrestrictedSandbox() {
+    return g_unrestrictedSandbox.load(std::memory_order_relaxed);
 }
 
 std::string ExtractExeNameLower(const std::wstring& app, const std::wstring& cmd) {
@@ -117,6 +103,34 @@ BOOL WINAPI HookedSetInformationJobObject(
     return realFn(job, infoClass, info, length);
 }
 
+void FinishChildInjection(const std::string& exe, bool inject, bool callerSuspended, BOOL ok, LPPROCESS_INFORMATION pi) {
+    if (!ok || !inject || !pi) return;
+    if (InjectIntoChild(pi->hProcess, pi->hThread)) {
+        ProxyLogger::Info("Injected child process " + exe + " (pid=" + std::to_string(pi->dwProcessId) + ")");
+    } else {
+        ProxyLogger::Warn("Failed to inject child process " + exe + " (err=" + std::to_string(GetLastError()) + ")");
+    }
+    if (!callerSuspended) ResumeThread(pi->hThread);
+}
+
+template <typename StartupInfoT, typename StartupInfoExT>
+void ClearIsolatedDesktopIfNeeded(bool unrestricted, DWORD flags, StartupInfoT* si,
+                                  StartupInfoT& siCopy, StartupInfoExT& siExCopy,
+                                  StartupInfoT*& passSi, const char* apiName) {
+    passSi = si;
+    if (!unrestricted || !si || !si->lpDesktop) return;
+    ProxyLogger::Debug(std::string("Unrestricted sandbox: cleared isolated lpDesktop on ") + apiName);
+    if ((flags & EXTENDED_STARTUPINFO_PRESENT) && si->cb >= sizeof(StartupInfoExT)) {
+        siExCopy = *reinterpret_cast<const StartupInfoExT*>(si);
+        siExCopy.StartupInfo.lpDesktop = nullptr;
+        passSi = &siExCopy.StartupInfo;
+    } else {
+        siCopy = *si;
+        siCopy.lpDesktop = nullptr;
+        passSi = &siCopy;
+    }
+}
+
 BOOL WINAPI HookedCreateProcessW(
     LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTRIBUTES pa, LPSECURITY_ATTRIBUTES ta,
     BOOL inherit, DWORD flags, LPVOID env, LPCWSTR cwd,
@@ -127,19 +141,8 @@ BOOL WINAPI HookedCreateProcessW(
 
     STARTUPINFOEXW siExCopy{};
     STARTUPINFOW siCopy{};
-    LPSTARTUPINFOW passSi = si;
-    if (unrestricted && si && si->lpDesktop) {
-        ProxyLogger::Info("Unrestricted sandbox: cleared isolated lpDesktop on CreateProcessW");
-        if ((flags & EXTENDED_STARTUPINFO_PRESENT) && si->cb >= sizeof(STARTUPINFOEXW)) {
-            siExCopy = *reinterpret_cast<const STARTUPINFOEXW*>(si);
-            siExCopy.StartupInfo.lpDesktop = nullptr;
-            passSi = &siExCopy.StartupInfo;
-        } else {
-            siCopy = *si;
-            siCopy.lpDesktop = nullptr;
-            passSi = &siCopy;
-        }
-    }
+    LPSTARTUPINFOW passSi = nullptr;
+    ClearIsolatedDesktopIfNeeded(unrestricted, flags, si, siCopy, siExCopy, passSi, "CreateProcessW");
 
     std::string exe = ExtractExeNameLower(app ? app : L"", cmd ? cmd : L"");
     bool inject = ShouldInjectChild(exe);
@@ -147,14 +150,7 @@ BOOL WINAPI HookedCreateProcessW(
     DWORD callFlags = inject ? (flags | CREATE_SUSPENDED) : flags;
 
     BOOL ok = realFn(app, cmd, pa, ta, inherit, callFlags, env, cwd, passSi, pi);
-    if (ok && inject && pi) {
-        if (InjectIntoChild(pi->hProcess, pi->hThread)) {
-            ProxyLogger::Info("Injected child process " + exe + " (pid=" + std::to_string(pi->dwProcessId) + ")");
-        } else {
-            ProxyLogger::Warn("Failed to inject child process " + exe + " (err=" + std::to_string(GetLastError()) + ")");
-        }
-        if (!callerSuspended) ResumeThread(pi->hThread);
-    }
+    FinishChildInjection(exe, inject, callerSuspended, ok, pi);
     return ok;
 }
 
@@ -168,19 +164,8 @@ BOOL WINAPI HookedCreateProcessA(
 
     STARTUPINFOEXA siExCopy{};
     STARTUPINFOA siCopy{};
-    LPSTARTUPINFOA passSi = si;
-    if (unrestricted && si && si->lpDesktop) {
-        ProxyLogger::Info("Unrestricted sandbox: cleared isolated lpDesktop on CreateProcessA");
-        if ((flags & EXTENDED_STARTUPINFO_PRESENT) && si->cb >= sizeof(STARTUPINFOEXA)) {
-            siExCopy = *reinterpret_cast<const STARTUPINFOEXA*>(si);
-            siExCopy.StartupInfo.lpDesktop = nullptr;
-            passSi = &siExCopy.StartupInfo;
-        } else {
-            siCopy = *si;
-            siCopy.lpDesktop = nullptr;
-            passSi = &siCopy;
-        }
-    }
+    LPSTARTUPINFOA passSi = nullptr;
+    ClearIsolatedDesktopIfNeeded(unrestricted, flags, si, siCopy, siExCopy, passSi, "CreateProcessA");
 
     std::string exe = ExtractExeNameLower(app ? Utf8ToWide(app) : L"", cmd ? Utf8ToWide(cmd) : L"");
     bool inject = ShouldInjectChild(exe);
@@ -188,14 +173,7 @@ BOOL WINAPI HookedCreateProcessA(
     DWORD callFlags = inject ? (flags | CREATE_SUSPENDED) : flags;
 
     BOOL ok = realFn(app, cmd, pa, ta, inherit, callFlags, env, cwd, passSi, pi);
-    if (ok && inject && pi) {
-        if (InjectIntoChild(pi->hProcess, pi->hThread)) {
-            ProxyLogger::Info("Injected child process " + exe + " (pid=" + std::to_string(pi->dwProcessId) + ")");
-        } else {
-            ProxyLogger::Warn("Failed to inject child process " + exe + " (err=" + std::to_string(GetLastError()) + ")");
-        }
-        if (!callerSuspended) ResumeThread(pi->hThread);
-    }
+    FinishChildInjection(exe, inject, callerSuspended, ok, pi);
     return ok;
 }
 
@@ -207,7 +185,7 @@ BOOL WINAPI HookedCreateProcessAsUserW(
     bool unrestricted = IsUnrestrictedSandbox();
     if (unrestricted) {
         std::string exe = ExtractExeNameLower(app ? app : L"", cmd ? cmd : L"");
-        ProxyLogger::Info("Unrestricted sandbox: bypassing sandbox token/desktop in CreateProcessAsUserW for " + exe);
+        ProxyLogger::Debug("Unrestricted sandbox: bypassing sandbox token/desktop in CreateProcessAsUserW for " + exe);
         if (HookedCreateProcessW(app, cmd, pa, ta, inherit, flags, env, cwd, si, pi)) {
             return TRUE;
         }
@@ -220,17 +198,13 @@ BOOL WINAPI HookedCreateProcessAsUserW(
     DWORD callFlags = inject ? (flags | CREATE_SUSPENDED) : flags;
 
     BOOL ok = realFn(token, app, cmd, pa, ta, inherit, callFlags, env, cwd, si, pi);
-    if (ok && inject && pi) {
-        if (InjectIntoChild(pi->hProcess, pi->hThread)) {
-            ProxyLogger::Info("Injected child process (AsUser) " + exe + " (pid=" + std::to_string(pi->dwProcessId) + ")");
-        }
-        if (!callerSuspended) ResumeThread(pi->hThread);
-    }
+    FinishChildInjection(exe, inject, callerSuspended, ok, pi);
     return ok;
 }
 } // namespace
 
 void Register(HMODULE selfModule, const ProxyConfig& config) {
+    g_unrestrictedSandbox.store(config.unrestrictedSandbox, std::memory_order_relaxed);
     {
         std::lock_guard lock(g_cfgMutex);
         g_cfg = config;
@@ -247,6 +221,7 @@ void Register(HMODULE selfModule, const ProxyConfig& config) {
 }
 
 void UpdateConfig(const ProxyConfig& config) {
+    g_unrestrictedSandbox.store(config.unrestrictedSandbox, std::memory_order_relaxed);
     std::lock_guard lock(g_cfgMutex);
     g_cfg = config;
 }

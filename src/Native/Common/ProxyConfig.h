@@ -111,8 +111,6 @@ inline ProxyConfig LoadProxyConfig(const std::wstring& path = GetDefaultProxyCon
         if (port > 0 && port <= 65535) cfg.port = static_cast<uint16_t>(port);
         cfg.username = p->Str("username", "");
         cfg.password = p->Str("password", "");
-    } else {
-        cfg.enabled = root.Bool("enabled", cfg.enabled);
     }
 
     if (auto f = root.Get("fake_ip"); f && f->kind == Json::Kind::Object) {
@@ -153,8 +151,6 @@ inline ProxyConfig LoadProxyConfig(const std::wstring& path = GetDefaultProxyCon
         }
         if (auto rt = r->Get("routing"); rt && rt->kind == Json::Kind::Object) {
             cfg.bypassPrivate = rt->Bool("use_default_private", cfg.bypassPrivate);
-        } else {
-            cfg.bypassPrivate = r->Bool("bypass_private", cfg.bypassPrivate);
         }
         cfg.ipv6Mode = ToLowerAscii(r->Str("ipv6_mode", cfg.ipv6Mode));
         cfg.dnsMode = ToLowerAscii(r->Str("dns_mode", cfg.dnsMode));

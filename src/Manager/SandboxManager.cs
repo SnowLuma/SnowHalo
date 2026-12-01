@@ -120,7 +120,7 @@ internal sealed class SandboxManager
     }
 
     private static string? TryGetStr(JsonElement el, string key) =>
-        el.TryGetProperty(key, out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
+        LocalFiles.ReadJsonString(el, key);
 
     public CodeSandboxSettings ReadCodeSandboxSettings()
     {
@@ -213,7 +213,7 @@ internal sealed class SandboxManager
     }
 
     private static string? GetStr(JsonObject? obj, string key) =>
-        obj?[key] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
+        LocalFiles.ReadJsonString(obj, key);
 
     private static string ValidateEnum(string? value, string[] allowed, string fallback) =>
         !string.IsNullOrWhiteSpace(value) && allowed.Contains(value, StringComparer.Ordinal) ? value : fallback;

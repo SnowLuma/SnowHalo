@@ -15,6 +15,10 @@ add_library(SnowHaloShell SHARED
 )
 target_include_directories(SnowHaloShell PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(SnowHaloShell PRIVATE ws2_32 iphlpapi shell32 user32 ole32 advapi32 shlwapi)
+add_custom_command(TARGET SnowHaloShell POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:SnowHaloShell>/resources/shell"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/Shell/resources" "$<TARGET_FILE_DIR:SnowHaloShell>/resources/shell"
+)
 
 add_executable(SnowHaloLauncher WIN32
     Launcher/Main.cpp

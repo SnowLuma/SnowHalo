@@ -7,7 +7,10 @@
 #include "../Common/ProxyLogger.h"
 
 #include <objbase.h>
+#include <filesystem>
 #include <string>
+
+namespace fs = std::filesystem;
 
 namespace {
 constexpr wchar_t SinkClass[] = L"SnowHalo.Shell.Events";
@@ -18,7 +21,73 @@ HANDLE g_workerThread = nullptr;
 HWND g_sink = nullptr;
 HWND g_mainWindow = nullptr;
 HWINEVENTHOOK g_objectHook = nullptr;
+HANDLE g_configNotify = INVALID_HANDLE_VALUE;
+HANDLE g_configWait = nullptr;
+std::wstring g_configPath;
+FILETIME g_configMtime{};
 SnowHalo::ProxyConfig g_config;
+
+void SignalShellChangedEvent() {
+    if (HANDLE ev = OpenEventW(EVENT_MODIFY_STATE, FALSE, L"Local\\SnowHalo.ShellChanged")) {
+        SetEvent(ev);
+        CloseHandle(ev);
+    }
+}
+
+void ReloadConfig(bool syncWebContents = true) {
+    auto loaded = SnowHalo::LoadProxyConfig(g_configPath.empty() ? SnowHalo::GetDefaultProxyConfigPath() : g_configPath);
+    g_config = loaded;
+    SnowHalo::ProxyLogger::SetLevel(loaded.logLevel);
+    SnowHalo::ProcessHook::UpdateConfig(loaded);
+    SnowHalo::ProxyHook::UpdateConfig(loaded);
+    if (syncWebContents && g_mainWindow) {
+        SnowHalo::WebContentsHook::SyncConfig(loaded.markdownContextMenu, loaded.contextDisplay);
+    }
+}
+
+VOID CALLBACK OnConfigDirChanged(PVOID, BOOLEAN) {
+    if (g_configNotify != INVALID_HANDLE_VALUE) {
+        FindNextChangeNotification(g_configNotify);
+    }
+    if (g_configPath.empty()) return;
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (!GetFileAttributesExW(g_configPath.c_str(), GetFileExInfoStandard, &fad)) return;
+    if (fad.ftLastWriteTime.dwLowDateTime == g_configMtime.dwLowDateTime &&
+        fad.ftLastWriteTime.dwHighDateTime == g_configMtime.dwHighDateTime) {
+        return;
+    }
+    g_configMtime = fad.ftLastWriteTime;
+    ReloadConfig(g_mainWindow != nullptr);
+}
+
+void StartConfigWatch() {
+    g_configPath = SnowHalo::GetDefaultProxyConfigPath();
+    if (g_configPath.empty()) return;
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (GetFileAttributesExW(g_configPath.c_str(), GetFileExInfoStandard, &fad)) {
+        g_configMtime = fad.ftLastWriteTime;
+    }
+    auto dir = fs::path(g_configPath).parent_path();
+    std::error_code ec;
+    if (!fs::exists(dir, ec)) fs::create_directories(dir, ec);
+    g_configNotify = FindFirstChangeNotificationW(dir.c_str(), FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE);
+    if (g_configNotify == INVALID_HANDLE_VALUE) return;
+    if (!RegisterWaitForSingleObject(&g_configWait, g_configNotify, OnConfigDirChanged, nullptr, INFINITE, WT_EXECUTEDEFAULT)) {
+        FindCloseChangeNotification(g_configNotify);
+        g_configNotify = INVALID_HANDLE_VALUE;
+    }
+}
+
+void StopConfigWatch() {
+    if (g_configWait) {
+        UnregisterWaitEx(g_configWait, INVALID_HANDLE_VALUE);
+        g_configWait = nullptr;
+    }
+    if (g_configNotify != INVALID_HANDLE_VALUE) {
+        FindCloseChangeNotification(g_configNotify);
+        g_configNotify = INVALID_HANDLE_VALUE;
+    }
+}
 
 bool OwnedBySelf(HWND hwnd) {
     DWORD owner{};
@@ -45,10 +114,10 @@ void Discover() {
         SnowHalo::WebContentsHook::Reset();
         g_mainWindow = found.main;
     }
-    if (g_mainWindow) {
-        SnowHalo::WebContentsHook::SyncConfig(g_config.markdownContextMenu, g_config.contextDisplay);
-        SnowHalo::WebContentsHook::Install(g_mainWindow);
-    }
+    if (!g_mainWindow) return;
+    SnowHalo::WebContentsHook::SyncConfig(g_config.markdownContextMenu, g_config.contextDisplay);
+    SnowHalo::WebContentsHook::Install(g_mainWindow);
+    SignalShellChangedEvent();
 }
 
 void CALLBACK OnWindow(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG object, LONG child, DWORD, DWORD) {
@@ -68,19 +137,11 @@ void CALLBACK OnWindow(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG object, LONG 
     }
 }
 
-void ReloadConfig() {
-    g_config = SnowHalo::LoadProxyConfig();
-    SnowHalo::ProxyLogger::SetLevel(g_config.logLevel);
-    SnowHalo::ProcessHook::UpdateConfig(g_config);
-    SnowHalo::ProxyHook::UpdateConfig(g_config);
-    SnowHalo::WebContentsHook::SyncConfig(g_config.markdownContextMenu, g_config.contextDisplay);
-}
-
 LRESULT CALLBACK SinkProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_COPYDATA) {
         auto copy = reinterpret_cast<const COPYDATASTRUCT*>(lp);
         if (copy && copy->dwData == SnowHaloUpdateTag) {
-            ReloadConfig();
+            ReloadConfig(true);
             return TRUE;
         }
     }
@@ -89,9 +150,12 @@ LRESULT CALLBACK SinkProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 void Cleanup() {
     if (g_objectHook) UnhookWinEvent(g_objectHook);
+    StopConfigWatch();
     SnowHalo::WebContentsHook::Reset();
     if (g_sink) DestroyWindow(g_sink);
     UnregisterClassW(SinkClass, g_selfModule);
+    SignalShellChangedEvent();
+    SnowHalo::ProxyLogger::Shutdown();
 }
 
 DWORD WINAPI ShellThread(LPVOID) {
@@ -147,6 +211,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
         SnowHalo::ProcessHook::Register(module, g_config);
         SnowHalo::ProxyHook::Register(g_config);
         SnowHalo::HookEngine::InstallAll();
+        StartConfigWatch();
 
         if (IsMainAntigravityBrowserProcess()) {
             g_workerThread = CreateThread(nullptr, 0, ShellThread, nullptr, 0, nullptr);

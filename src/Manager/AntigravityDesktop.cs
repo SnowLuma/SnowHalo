@@ -21,9 +21,21 @@ internal static class AntigravityDesktop
 {
     private const uint WmCopyData = 0x004A;
     private static readonly IntPtr ShellUpdateTag = new(0x53485550); // "SHUP"
+    private sealed record CachedProcMeta(string BaseName, string Role, bool Injected, int Probes);
+    private static readonly object MetaCacheLock = new();
+    private static readonly Dictionary<int, CachedProcMeta> ProcMetaCache = [];
+    private static string? _cachedAutoExe;
+    private static long _cachedAutoExeTick;
 
     public static string? FindExecutable()
     {
+        long now = Environment.TickCount64;
+        lock (MetaCacheLock)
+        {
+            if (_cachedAutoExe is not null && now - _cachedAutoExeTick < 30_000 && File.Exists(_cachedAutoExe))
+                return _cachedAutoExe;
+        }
+
         var localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
         string[] candidates =
@@ -32,12 +44,22 @@ internal static class AntigravityDesktop
             Path.Combine(localApp, "Programs", "antigravity", "Antigravity.exe"),
             Path.Combine(programFiles, "Antigravity", "Antigravity.exe")
         ];
+        string? resolved = null;
         foreach (var path in candidates)
         {
-            if (File.Exists(path)) return Path.GetFullPath(path);
+            if (File.Exists(path)) { resolved = Path.GetFullPath(path); break; }
         }
 
-        return FindInUninstallRegistry(Registry.CurrentUser) ?? FindInUninstallRegistry(Registry.LocalMachine);
+        resolved ??= FindInUninstallRegistry(Registry.CurrentUser) ?? FindInUninstallRegistry(Registry.LocalMachine);
+        if (resolved is not null)
+        {
+            lock (MetaCacheLock)
+            {
+                _cachedAutoExe = resolved;
+                _cachedAutoExeTick = now;
+            }
+        }
+        return resolved;
     }
 
     private static string? FindInUninstallRegistry(RegistryKey hive)
@@ -140,8 +162,7 @@ internal static class AntigravityDesktop
             if (!visited.Add(raw.Pid)) return;
             if (!IsRelevantProcess(raw.BaseName, depth)) return;
 
-            bool injected = shellPid == raw.Pid || HasSnowHaloModule(raw.Pid);
-            string role = ClassifyRole(raw.BaseName, raw.Pid, depth);
+            var (role, injected) = ResolveCachedProcMeta(raw, depth, shellPid);
             result.Add(new ProcessSnapshot(raw.Pid, raw.ParentPid, raw.BaseName, role, injected, depth));
 
             if (!childrenMap.TryGetValue(raw.Pid, out var children)) return;
@@ -155,7 +176,40 @@ internal static class AntigravityDesktop
         foreach (var ls in all.Where(p => p.BaseName.Equals("language_server", StringComparison.OrdinalIgnoreCase) && !visited.Contains(p.Pid)))
             Visit(ls, 0);
 
+        lock (MetaCacheLock)
+        {
+            foreach (var stalePid in ProcMetaCache.Keys.Where(pid => !byPid.ContainsKey(pid)).ToArray())
+                ProcMetaCache.Remove(stalePid);
+        }
+
         return result;
+    }
+
+    private static (string Role, bool Injected) ResolveCachedProcMeta(RawProc raw, int depth, int? shellPid)
+    {
+        CachedProcMeta? cached;
+        lock (MetaCacheLock)
+        {
+            ProcMetaCache.TryGetValue(raw.Pid, out cached);
+        }
+
+        if (cached is not null && cached.BaseName.Equals(raw.BaseName, StringComparison.OrdinalIgnoreCase))
+        {
+            bool quickInjected = cached.Injected || shellPid == raw.Pid;
+            if (quickInjected || cached.Probes >= 2)
+                return (cached.Role, quickInjected);
+
+            bool newlyInjected = HasSnowHaloModule(raw.Pid);
+            var updated = cached with { Injected = newlyInjected, Probes = cached.Probes + 1 };
+            lock (MetaCacheLock) ProcMetaCache[raw.Pid] = updated;
+            return (updated.Role, updated.Injected);
+        }
+
+        string role = ClassifyRole(raw.BaseName, raw.Pid, depth);
+        bool injected = shellPid == raw.Pid || HasSnowHaloModule(raw.Pid);
+        var entry = new CachedProcMeta(raw.BaseName, role, injected, 1);
+        lock (MetaCacheLock) ProcMetaCache[raw.Pid] = entry;
+        return (role, injected);
     }
 
     private static bool IsRelevantProcess(string baseName, int depth)

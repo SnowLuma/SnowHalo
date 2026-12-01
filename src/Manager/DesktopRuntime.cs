@@ -1,7 +1,5 @@
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Runtime.InteropServices;
-using System.Text;
 
 namespace SnowHalo;
 
@@ -17,12 +15,13 @@ internal sealed class DesktopRuntime(Control dispatcher, Func<string?> getConfig
 {
     private readonly SemaphoreSlim _gate = new(1);
     private readonly Dictionary<int, Process> _watched = [];
-    private readonly System.Windows.Forms.Timer _pollTimer = new() { Interval = 3500 };
+    private readonly EventWaitHandle _shellChanged = new(false, EventResetMode.AutoReset, @"Local\SnowHalo.ShellChanged");
+    private RegisteredWaitHandle? _shellWait;
     private bool _disposed, _rescanQueued, _scanning;
-    private WinEventProc? _windowCreated;
-    private IntPtr _windowHook;
 
     public RunningStatus Status { get; private set; } = new(false, null, false, [], null, 0);
+    public string? LastExecutable { get; private set; }
+    public string? LastExecutableError { get; private set; }
     public event Action<RunningStatus>? Changed;
 
     private void Post(Action action)
@@ -35,7 +34,7 @@ internal sealed class DesktopRuntime(Control dispatcher, Func<string?> getConfig
     private async void QueueScan()
     {
         _rescanQueued = true;
-        if (_scanning) return;
+        if (_scanning || _disposed) return;
         _scanning = true;
         try
         {
@@ -51,16 +50,12 @@ internal sealed class DesktopRuntime(Control dispatcher, Func<string?> getConfig
 
     public void StartObserving()
     {
-        _windowCreated = (_, _, window, objectId, childId, _, _) =>
-        {
-            if (objectId != 0 || childId != 0) return;
-            var name = new StringBuilder(64);
-            GetClassName(window, name, name.Capacity);
-            if (name.ToString() == "SnowHalo.Shell.Events") Post(QueueScan);
-        };
-        _windowHook = SetWinEventHook(0x8000, 0x8000, IntPtr.Zero, _windowCreated, 0, 0, 2);
-        _pollTimer.Tick += (_, _) => QueueScan();
-        _pollTimer.Start();
+        _shellWait ??= ThreadPool.RegisterWaitForSingleObject(
+            _shellChanged,
+            (_, _) => Post(QueueScan),
+            null,
+            Timeout.Infinite,
+            executeOnlyOnce: false);
     }
 
     public async Task<RunningStatus> RefreshAsync()
@@ -72,6 +67,8 @@ internal sealed class DesktopRuntime(Control dispatcher, Func<string?> getConfig
             var exe = getConfiguredExecutable();
             var info = await Task.Run(() => AntigravityDesktop.InspectRuntime(exe));
             if (_disposed) return Status;
+            LastExecutable = info.Executable;
+            LastExecutableError = info.Error;
             SyncWatchers(info.Processes.Select(p => p.Pid));
             Publish(info);
         }
@@ -160,19 +157,12 @@ internal sealed class DesktopRuntime(Control dispatcher, Func<string?> getConfig
 
     public void Dispose()
     {
+        if (_disposed) return;
         _disposed = true;
-        _pollTimer.Stop();
-        _pollTimer.Dispose();
-        if (_windowHook != IntPtr.Zero) UnhookWinEvent(_windowHook);
+        _shellWait?.Unregister(null);
+        _shellWait = null;
+        _shellChanged.Dispose();
         foreach (var process in _watched.Values) process.Dispose();
         _watched.Clear();
     }
-
-    private delegate void WinEventProc(IntPtr hook, uint eventId, IntPtr window, int objectId, int childId, uint thread, uint time);
-    [DllImport("user32.dll")]
-    private static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr module, WinEventProc callback, uint process, uint thread, uint flags);
-    [DllImport("user32.dll")]
-    private static extern bool UnhookWinEvent(IntPtr hook);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern int GetClassName(IntPtr window, StringBuilder name, int count);
 }

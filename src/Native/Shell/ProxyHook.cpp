@@ -15,6 +15,7 @@
 #include <mutex>
 #include <shared_mutex>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -46,8 +47,6 @@ struct ConnectExTask {
 
 std::shared_mutex g_cfgLock;
 ProxyConfig g_cfg;
-ULONGLONG g_lastConfigCheckTick = 0;
-FILETIME g_lastConfigMtime{};
 
 std::shared_mutex g_fakeIpLock;
 uint32_t g_fakeBaseNet = 0;
@@ -57,6 +56,7 @@ std::unordered_map<std::string, uint32_t> g_domainToFakeIp;
 std::unordered_map<uint32_t, std::string> g_fakeIpToDomain;
 std::mutex g_allocLock;
 std::unordered_set<void*> g_fakeAllocs;
+std::atomic<size_t> g_fakeAllocCount{0};
 
 std::shared_mutex g_socketStateLock;
 std::unordered_map<SOCKET, IocpBinding> g_iocpMap;
@@ -107,28 +107,7 @@ void ParseFakeIpCidr(const std::string& cidr) {
     }
 }
 
-void MaybeReloadConfig() {
-    ULONGLONG now = GetTickCount64();
-    if (now - g_lastConfigCheckTick < 1500) return;
-    g_lastConfigCheckTick = now;
-    auto path = GetDefaultProxyConfigPath();
-    if (path.empty()) return;
-    WIN32_FILE_ATTRIBUTE_DATA fad{};
-    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) return;
-    if (fad.ftLastWriteTime.dwLowDateTime == g_lastConfigMtime.dwLowDateTime &&
-        fad.ftLastWriteTime.dwHighDateTime == g_lastConfigMtime.dwHighDateTime) {
-        return;
-    }
-    g_lastConfigMtime = fad.ftLastWriteTime;
-    ProxyConfig loaded = LoadProxyConfig(path);
-    ProxyLogger::SetLevel(loaded.logLevel);
-    ParseFakeIpCidr(loaded.fakeIpCidr);
-    std::unique_lock lock(g_cfgLock);
-    g_cfg = std::move(loaded);
-}
-
 ProxyConfig CurrentConfig() {
-    MaybeReloadConfig();
     std::shared_lock lock(g_cfgLock);
     return g_cfg;
 }
@@ -250,26 +229,22 @@ RouteAction DecideRoute(const sockaddr* name, int namelen, const ProxyConfig& cf
         return RouteAction::Direct;
     }
 
-    if (isV4) {
-        std::string domain;
-        if (IsFakeIpV4(v4Net, domain)) {
-            outTarget.isDomain = true;
-            outTarget.domain = domain;
-        } else {
-            uint32_t hostIp = ntohl(v4Net);
-            if (IsLoopbackOrZeroV4(hostIp)) return RouteAction::Direct;
-            if (cfg.bypassPrivate && IsPrivateOrLinkLocalV4(hostIp)) return RouteAction::Direct;
-        }
+    if (outTarget.port == 0) return RouteAction::Direct;
+    if (!cfg.allowedPorts.empty() &&
+        std::find(cfg.allowedPorts.begin(), cfg.allowedPorts.end(), outTarget.port) == cfg.allowedPorts.end()) {
+        return RouteAction::Direct;
     }
 
-    if (outTarget.port == 0) return RouteAction::Direct;
-    if (!cfg.allowedPorts.empty()) {
-        bool allowed = false;
-        for (uint16_t p : cfg.allowedPorts) {
-            if (p == outTarget.port) { allowed = true; break; }
-        }
-        if (!allowed) return RouteAction::Direct;
+    if (!isV4) return RouteAction::Proxy;
+
+    if (std::string domain; IsFakeIpV4(v4Net, domain)) {
+        outTarget.isDomain = true;
+        outTarget.domain = std::move(domain);
+        return RouteAction::Proxy;
     }
+    uint32_t hostIp = ntohl(v4Net);
+    if (IsLoopbackOrZeroV4(hostIp)) return RouteAction::Direct;
+    if (cfg.bypassPrivate && IsPrivateOrLinkLocalV4(hostIp)) return RouteAction::Direct;
     return RouteAction::Proxy;
 }
 
@@ -313,6 +288,27 @@ std::string Base64Encode(const std::string& input) {
 }
 
 bool ResolveProxyEndpoint(const ProxyConfig& cfg, int familyHint, sockaddr_storage& outAddr, int& outLen) {
+    in_addr v4{};
+    if (inet_pton(AF_INET, cfg.host.c_str(), &v4) == 1) {
+        std::memset(&outAddr, 0, sizeof(outAddr));
+        auto sin = reinterpret_cast<sockaddr_in*>(&outAddr);
+        sin->sin_family = AF_INET;
+        sin->sin_port = htons(cfg.port);
+        sin->sin_addr = v4;
+        outLen = sizeof(sockaddr_in);
+        return true;
+    }
+    in6_addr v6{};
+    if (inet_pton(AF_INET6, cfg.host.c_str(), &v6) == 1) {
+        std::memset(&outAddr, 0, sizeof(outAddr));
+        auto sin6 = reinterpret_cast<sockaddr_in6*>(&outAddr);
+        sin6->sin6_family = AF_INET6;
+        sin6->sin6_port = htons(cfg.port);
+        sin6->sin6_addr = v6;
+        outLen = sizeof(sockaddr_in6);
+        return true;
+    }
+
     ADDRINFOA hints{};
     hints.ai_family = familyHint == AF_INET6 ? AF_UNSPEC : AF_INET;
     hints.ai_socktype = SOCK_STREAM;
@@ -415,6 +411,31 @@ bool RecvExactOob(SOCKET s, char* out, size_t len, int timeoutMs, HANDLE ev) {
 
 bool RecvHttpHeadersOob(SOCKET s, std::string& headerBuf, int timeoutMs, HANDLE ev) {
     headerBuf.clear();
+    char peekBuf[1024];
+    ResetEvent(ev);
+    OVERLAPPED ov{};
+    ov.hEvent = reinterpret_cast<HANDLE>(reinterpret_cast<ULONG_PTR>(ev) | 1);
+    WSABUF pbuf{ sizeof(peekBuf), peekBuf };
+    DWORD bytes = 0, flags = MSG_PEEK;
+    int rc = WSARecv(s, &pbuf, 1, &bytes, &flags, &ov, nullptr);
+    if (rc == SOCKET_ERROR) {
+        if (WSAGetLastError() != WSA_IO_PENDING) return false;
+        if (WaitForSingleObject(ev, static_cast<DWORD>(timeoutMs)) != WAIT_OBJECT_0) {
+            CancelIoEx(reinterpret_cast<HANDLE>(s), &ov);
+            return false;
+        }
+        if (!WSAGetOverlappedResult(s, &ov, &bytes, FALSE, &flags)) return false;
+    }
+    if (bytes > 0) {
+        std::string_view sv(peekBuf, bytes);
+        auto endPos = sv.find("\r\n\r\n");
+        if (endPos != std::string_view::npos) {
+            size_t exact = endPos + 4;
+            headerBuf.resize(exact);
+            return RecvExactOob(s, headerBuf.data(), exact, timeoutMs, ev);
+        }
+    }
+
     char ch = 0;
     while (headerBuf.size() < 8192) {
         if (!RecvExactOob(s, &ch, 1, timeoutMs, ev)) return false;
@@ -808,51 +829,55 @@ AddrInfoT* AllocFakeAddrInfo(uint32_t fakeIpNet, uint16_t portHost, int socktype
     ai->ai_protocol = protocol ? protocol : IPPROTO_TCP;
     ai->ai_addrlen = sizeof(sockaddr_in);
     ai->ai_addr = reinterpret_cast<sockaddr*>(sin);
-    std::lock_guard lock(g_allocLock);
-    g_fakeAllocs.insert(mem);
+    {
+        std::lock_guard lock(g_allocLock);
+        g_fakeAllocs.insert(mem);
+    }
+    g_fakeAllocCount.fetch_add(1, std::memory_order_relaxed);
     return ai;
 }
 
-int WSAAPI HookedGetAddrInfo(PCSTR pNodeName, PCSTR pServiceName, const ADDRINFOA* pHints, PADDRINFOA* ppResult) {
-    auto realFn = g_origGetAddrInfo ? g_origGetAddrInfo : getaddrinfo;
-    auto cfg = CurrentConfig();
-    if (cfg.enabled && cfg.fakeIpEnabled && cfg.dnsMode == "fake_ip" &&
-        pNodeName && ppResult && !(pHints && (pHints->ai_flags & AI_NUMERICHOST)) &&
-        !(pHints && pHints->ai_family == AF_INET6)) {
-        std::string host(pNodeName);
-        if (!ShouldSkipFakeIpHost(host)) {
-            uint32_t fakeIp = AllocateFakeIpV4(host);
-            uint16_t port = ParseServicePort(pServiceName);
-            auto ai = AllocFakeAddrInfo<ADDRINFOA>(fakeIp, port,
-                pHints ? pHints->ai_socktype : SOCK_STREAM, pHints ? pHints->ai_protocol : IPPROTO_TCP);
-            if (ai) {
-                *ppResult = ai;
-                return 0;
-            }
-        }
+bool FreeFakeAddrInfoIfOwned(void* ptr) {
+    if (!ptr || g_fakeAllocCount.load(std::memory_order_relaxed) == 0) return false;
+    bool owned = false;
+    {
+        std::lock_guard lock(g_allocLock);
+        owned = g_fakeAllocs.erase(ptr) > 0;
     }
+    if (!owned) return false;
+    g_fakeAllocCount.fetch_sub(1, std::memory_order_relaxed);
+    HeapFree(GetProcessHeap(), 0, ptr);
+    return true;
+}
+
+template <typename AddrInfoT, typename HintsT>
+bool TryBuildFakeAddrInfo(const std::string& host, const char* service, const HintsT* hints, AddrInfoT** ppResult) {
+    if (!ppResult || ShouldSkipFakeIpHost(host)) return false;
+    if (hints && ((hints->ai_flags & AI_NUMERICHOST) || hints->ai_family == AF_INET6)) return false;
+    auto cfg = CurrentConfig();
+    if (!cfg.enabled || !cfg.fakeIpEnabled || cfg.dnsMode != "fake_ip") return false;
+    auto ai = AllocFakeAddrInfo<AddrInfoT>(
+        AllocateFakeIpV4(host),
+        ParseServicePort(service),
+        hints ? hints->ai_socktype : SOCK_STREAM,
+        hints ? hints->ai_protocol : IPPROTO_TCP);
+    if (!ai) return false;
+    *ppResult = ai;
+    return true;
+}
+
+int WSAAPI HookedGetAddrInfo(PCSTR pNodeName, PCSTR pServiceName, const ADDRINFOA* pHints, PADDRINFOA* ppResult) {
+    if (pNodeName && TryBuildFakeAddrInfo(std::string(pNodeName), pServiceName, pHints, ppResult)) return 0;
+    auto realFn = g_origGetAddrInfo ? g_origGetAddrInfo : getaddrinfo;
     return realFn(pNodeName, pServiceName, pHints, ppResult);
 }
 
 int WSAAPI HookedGetAddrInfoW(PCWSTR pNodeName, PCWSTR pServiceName, const ADDRINFOW* pHints, PADDRINFOW* ppResult) {
-    auto realFn = g_origGetAddrInfoW ? g_origGetAddrInfoW : GetAddrInfoW;
-    auto cfg = CurrentConfig();
-    if (cfg.enabled && cfg.fakeIpEnabled && cfg.dnsMode == "fake_ip" &&
-        pNodeName && ppResult && !(pHints && (pHints->ai_flags & AI_NUMERICHOST)) &&
-        !(pHints && pHints->ai_family == AF_INET6)) {
-        std::string host = WideToUtf8(pNodeName);
-        if (!ShouldSkipFakeIpHost(host)) {
-            uint32_t fakeIp = AllocateFakeIpV4(host);
-            std::string svc = pServiceName ? WideToUtf8(pServiceName) : "";
-            uint16_t port = ParseServicePort(svc.c_str());
-            auto ai = AllocFakeAddrInfo<ADDRINFOW>(fakeIp, port,
-                pHints ? pHints->ai_socktype : SOCK_STREAM, pHints ? pHints->ai_protocol : IPPROTO_TCP);
-            if (ai) {
-                *ppResult = ai;
-                return 0;
-            }
-        }
+    if (pNodeName) {
+        std::string svc = pServiceName ? WideToUtf8(pServiceName) : "";
+        if (TryBuildFakeAddrInfo(WideToUtf8(pNodeName), svc.c_str(), pHints, ppResult)) return 0;
     }
+    auto realFn = g_origGetAddrInfoW ? g_origGetAddrInfoW : GetAddrInfoW;
     return realFn(pNodeName, pServiceName, pHints, ppResult);
 }
 
@@ -861,59 +886,28 @@ int WSAAPI HookedGetAddrInfoExW(
     const ADDRINFOEXW* hints, PADDRINFOEXW* ppResult, timeval* timeout,
     LPOVERLAPPED lpOverlapped, LPLOOKUPSERVICE_COMPLETION_ROUTINE lpCompletionRoutine, LPHANDLE lpHandle)
 {
-    auto realFn = g_origGetAddrInfoExW ? g_origGetAddrInfoExW : GetAddrInfoExW;
-    auto cfg = CurrentConfig();
-    if (!lpOverlapped && cfg.enabled && cfg.fakeIpEnabled && cfg.dnsMode == "fake_ip" &&
-        pName && ppResult && !(hints && (hints->ai_flags & AI_NUMERICHOST)) &&
-        !(hints && hints->ai_family == AF_INET6)) {
-        std::string host = WideToUtf8(pName);
-        if (!ShouldSkipFakeIpHost(host)) {
-            uint32_t fakeIp = AllocateFakeIpV4(host);
-            std::string svc = pServiceName ? WideToUtf8(pServiceName) : "";
-            uint16_t port = ParseServicePort(svc.c_str());
-            auto ai = AllocFakeAddrInfo<ADDRINFOEXW>(fakeIp, port,
-                hints ? hints->ai_socktype : SOCK_STREAM, hints ? hints->ai_protocol : IPPROTO_TCP);
-            if (ai) {
-                *ppResult = ai;
-                return ERROR_SUCCESS;
-            }
-        }
+    if (!lpOverlapped && pName) {
+        std::string svc = pServiceName ? WideToUtf8(pServiceName) : "";
+        if (TryBuildFakeAddrInfo(WideToUtf8(pName), svc.c_str(), hints, ppResult)) return ERROR_SUCCESS;
     }
+    auto realFn = g_origGetAddrInfoExW ? g_origGetAddrInfoExW : GetAddrInfoExW;
     return realFn(pName, pServiceName, dwNameSpace, lpNspId, hints, ppResult, timeout, lpOverlapped, lpCompletionRoutine, lpHandle);
 }
 
 void WSAAPI HookedFreeAddrInfo(PADDRINFOA pAddrInfo) {
-    if (pAddrInfo) {
-        std::lock_guard lock(g_allocLock);
-        if (g_fakeAllocs.erase(pAddrInfo) > 0) {
-            HeapFree(GetProcessHeap(), 0, pAddrInfo);
-            return;
-        }
-    }
+    if (FreeFakeAddrInfoIfOwned(pAddrInfo)) return;
     auto realFn = g_origFreeAddrInfo ? g_origFreeAddrInfo : freeaddrinfo;
     realFn(pAddrInfo);
 }
 
 void WSAAPI HookedFreeAddrInfoW(PADDRINFOW pAddrInfo) {
-    if (pAddrInfo) {
-        std::lock_guard lock(g_allocLock);
-        if (g_fakeAllocs.erase(pAddrInfo) > 0) {
-            HeapFree(GetProcessHeap(), 0, pAddrInfo);
-            return;
-        }
-    }
+    if (FreeFakeAddrInfoIfOwned(pAddrInfo)) return;
     auto realFn = g_origFreeAddrInfoW ? g_origFreeAddrInfoW : FreeAddrInfoW;
     realFn(pAddrInfo);
 }
 
 void WSAAPI HookedFreeAddrInfoExW(PADDRINFOEXW pAddrInfo) {
-    if (pAddrInfo) {
-        std::lock_guard lock(g_allocLock);
-        if (g_fakeAllocs.erase(pAddrInfo) > 0) {
-            HeapFree(GetProcessHeap(), 0, pAddrInfo);
-            return;
-        }
-    }
+    if (FreeFakeAddrInfoIfOwned(pAddrInfo)) return;
     auto realFn = g_origFreeAddrInfoExW ? g_origFreeAddrInfoExW : FreeAddrInfoExW;
     realFn(pAddrInfo);
 }

@@ -22,6 +22,12 @@ internal static class LocalFiles
         catch (DirectoryNotFoundException) { return ""; }
     }
 
+    public static string? ReadJsonString(JsonElement el, string key) =>
+        el.TryGetProperty(key, out var prop) && prop.ValueKind == JsonValueKind.String ? prop.GetString() : null;
+
+    public static string? ReadJsonString(System.Text.Json.Nodes.JsonObject? obj, string key) =>
+        obj?[key] is System.Text.Json.Nodes.JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
+
     public static string RequireText(string? value, int maxLength, string error)
     {
         var text = value?.Trim() ?? "";

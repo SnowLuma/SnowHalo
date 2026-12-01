@@ -200,13 +200,13 @@ internal sealed class ManagerActions(
         var accounts = await Task.Run(() => accountManager.ListAccounts());
         var sandbox = await Task.Run(() => sandboxManager.GetStatus());
         var running = await runtime.RefreshAsync();
-        var clientInfo = await Task.Run(() => AntigravityDesktop.InspectRuntime(Preferences.AntigravityExecutable));
-        var shortcut = await Task.Run(() => _shortcuts.Inspect(proxyStore.ProxyConfigPath, Preferences.AntigravityExecutable ?? clientInfo.Executable));
+        var clientExecutable = Preferences.AntigravityExecutable ?? runtime.LastExecutable;
+        var shortcut = await Task.Run(() => _shortcuts.Inspect(proxyStore.ProxyConfigPath, clientExecutable));
 
         return new
         {
             app = new { version = AppUpdates.CurrentVersion, installed = AppUpdates.Installed },
-            client = new { executable = clientInfo.Executable, error = clientInfo.Error },
+            client = new { executable = runtime.LastExecutable, error = runtime.LastExecutableError },
             shortcut,
             running,
             proxyConfig,
@@ -335,7 +335,7 @@ internal sealed class ManagerActions(
             ? g : throw new UserError("缺少有效的标识 ID。");
 
     private static string? TryGetStr(JsonElement request, string prop) =>
-        request.TryGetProperty(prop, out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
+        LocalFiles.ReadJsonString(request, prop);
 
     private sealed record AppearanceRequest(bool? TransparentBackground, int? BackgroundTransparency);
     private sealed record AutoStartRequest(bool? Enabled, bool? Prompted);
