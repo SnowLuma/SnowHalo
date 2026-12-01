@@ -179,6 +179,20 @@ bool InjectIntoChild(HANDLE process, HANDLE thread) {
     return ok;
 }
 
+LPSTARTUPINFOW ClearIsolatedDesktopIfNeeded(DWORD flags, LPSTARTUPINFOW si, STARTUPINFOW& siCopy, STARTUPINFOEXW& siExCopy) {
+    if (!g_isLanguageServer || !g_config.unrestrictedSandbox || !si) return si;
+    if (si->lpDesktop && _wcsicmp(si->lpDesktop, L"WinSta0\\Default") == 0) return si;
+    static wchar_t kDefaultDesktop[] = L"WinSta0\\Default";
+    if ((flags & EXTENDED_STARTUPINFO_PRESENT) && si->cb >= sizeof(STARTUPINFOEXW)) {
+        siExCopy = *reinterpret_cast<const STARTUPINFOEXW*>(si);
+        siExCopy.StartupInfo.lpDesktop = kDefaultDesktop;
+        return &siExCopy.StartupInfo;
+    }
+    siCopy = *si;
+    siCopy.lpDesktop = kDefaultDesktop;
+    return &siCopy;
+}
+
 BOOL WINAPI HookedCreateProcessW(
     LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTRIBUTES pa, LPSECURITY_ATTRIBUTES ta,
     BOOL inherit, DWORD flags, LPVOID env, LPCWSTR cwd,
@@ -188,6 +202,10 @@ BOOL WINAPI HookedCreateProcessW(
     std::wstring cmdStr = cmd ? cmd : L"";
     std::string exe = ExtractExeNameLower(app ? app : L"", cmdStr);
 
+    STARTUPINFOW siCopy{};
+    STARTUPINFOEXW siExCopy{};
+    LPSTARTUPINFOW passSi = ClearIsolatedDesktopIfNeeded(flags, si, siCopy, siExCopy);
+
     bool inject = ShouldInjectChild(exe);
     bool callerSuspended = (flags & CREATE_SUSPENDED) != 0;
     DWORD callFlags = inject ? (flags | CREATE_SUSPENDED) : flags;
@@ -196,7 +214,7 @@ BOOL WINAPI HookedCreateProcessW(
     LPVOID passEnv = env;
     PrepareChildEnvironment(exe, env, (flags & CREATE_UNICODE_ENVIRONMENT) != 0, envStorage, passEnv, callFlags);
 
-    BOOL ok = realFn(app, cmd, pa, ta, inherit, callFlags, passEnv, cwd, si, pi);
+    BOOL ok = realFn(app, cmd, pa, ta, inherit, callFlags, passEnv, cwd, passSi, pi);
     if (ok && inject && pi) {
         InjectIntoChild(pi->hProcess, pi->hThread);
         if (!callerSuspended) ResumeThread(pi->hThread);
