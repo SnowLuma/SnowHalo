@@ -14,6 +14,7 @@ namespace fs = std::filesystem;
 namespace {
 constexpr wchar_t SinkClass[] = L"SnowHalo.Shell.Events";
 constexpr wchar_t SinkTitle[] = L"SnowHalo.Shell.Main";
+constexpr UINT MsgWebContentsWired = WM_APP + 1;
 
 HMODULE g_selfModule = nullptr;
 HANDLE g_workerThread = nullptr;
@@ -118,7 +119,7 @@ void Discover() {
         g_config.markdownContextMenu,
         g_config.contextDisplay,
         g_config.hideVoiceButtons);
-    SnowHalo::WebContentsHook::Install(g_mainWindow);
+    SnowHalo::WebContentsHook::Install(g_mainWindow, g_sink);
     SignalShellChangedEvent();
 }
 
@@ -146,16 +147,28 @@ LRESULT CALLBACK SinkProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             ReloadConfig(true);
             return TRUE;
         }
+    } else if (msg == MsgWebContentsWired) {
+        if (g_objectHook) {
+            UnhookWinEvent(g_objectHook);
+            g_objectHook = nullptr;
+        }
+        return 0;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
 void Cleanup() {
-    if (g_objectHook) UnhookWinEvent(g_objectHook);
+    if (g_objectHook) {
+        UnhookWinEvent(g_objectHook);
+        g_objectHook = nullptr;
+    }
     StopConfigWatch();
     SnowHalo::WebContentsHook::Reset();
     SnowHalo::ProxyBridge::Shutdown();
-    if (g_sink) DestroyWindow(g_sink);
+    if (g_sink) {
+        DestroyWindow(g_sink);
+        g_sink = nullptr;
+    }
     UnregisterClassW(SinkClass, g_selfModule);
     SignalShellChangedEvent();
 }
@@ -227,8 +240,12 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
             g_workerThread = CreateThread(nullptr, 0, ShellThread, nullptr, 0, nullptr);
         }
     } else if (reason == DLL_PROCESS_DETACH) {
+        SnowHalo::HookEngine::Uninstall();
         if (!reserved && g_sink) PostMessageW(g_sink, WM_QUIT, 0, 0);
-        if (g_workerThread) CloseHandle(g_workerThread);
+        if (g_workerThread) {
+            CloseHandle(g_workerThread);
+            g_workerThread = nullptr;
+        }
     }
     return TRUE;
 }

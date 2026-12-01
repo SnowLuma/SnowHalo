@@ -85,20 +85,16 @@ internal sealed class ManagerActions(
                 return await ProxyDiagnostics.CheckGoogleAvailabilityAsync(cfgForCheck.Proxy, token);
 
             // Account management
-            case "capture-account":
-                var capLabel = TryGetStr(request, "label");
-                var captured = accountManager.CaptureCurrentAccount(capLabel);
-                return new { captured, accounts = accountManager.ListAccounts(), live = accountManager.ReadLiveAccount() };
             case "import-account":
-                var rawJson = TryGetStr(request, "json") ?? "";
-                var impLabel = TryGetStr(request, "label");
+                var rawJson = LocalFiles.ReadJsonString(request, "json") ?? "";
+                var impLabel = LocalFiles.ReadJsonString(request, "label");
                 var imp = accountManager.ImportAccount(rawJson, impLabel);
                 return new { imported = imp, accounts = accountManager.ListAccounts(), live = accountManager.ReadLiveAccount() };
             case "export-account":
                 var expId = ReadGuid(request, "id");
                 return new { json = accountManager.ExportAccount(expId) };
             case "rename-account":
-                accountManager.RenameAccount(ReadGuid(request, "id"), TryGetStr(request, "label") ?? "");
+                accountManager.RenameAccount(ReadGuid(request, "id"), LocalFiles.ReadJsonString(request, "label") ?? "");
                 return new { accounts = accountManager.ListAccounts() };
             case "delete-account":
                 accountManager.DeleteAccount(ReadGuid(request, "id"));
@@ -120,7 +116,6 @@ internal sealed class ManagerActions(
                 SavePreferences(Preferences with { RestartOnSwitch = restartVal });
                 return Preferences;
             case "create-shortcut":
-            case "repair-shortcut":
                 var clientExe = Preferences.AntigravityExecutable ?? AntigravityDesktop.FindExecutable();
                 proxyStore.SaveLaunchConfig(Preferences.AntigravityExecutable);
                 var ensured = _shortcuts.Ensure(proxyStore.ProxyConfigPath, clientExe);
@@ -160,7 +155,7 @@ internal sealed class ManagerActions(
                 var cfgAfterCs = proxyStore.Save(proxyStore.Read() with { UnrestrictedSandbox = nextUnrestricted });
                 return new { config = cfgAfterCs, sandbox = sandboxManager.GetStatus() };
             case "open-in-explorer":
-                OpenInExplorer(TryGetStr(request, "path"));
+                OpenInExplorer(LocalFiles.ReadJsonString(request, "path"));
                 return true;
             case "open-data-dir":
                 Directory.CreateDirectory(dataDirectory);
@@ -328,9 +323,6 @@ internal sealed class ManagerActions(
     private static Guid ReadGuid(JsonElement request, string prop) =>
         request.TryGetProperty(prop, out var p) && Guid.TryParse(p.GetString(), out var g)
             ? g : throw new UserError("缺少有效的标识 ID。");
-
-    private static string? TryGetStr(JsonElement request, string prop) =>
-        LocalFiles.ReadJsonString(request, prop);
 
     private sealed record AppearanceRequest(bool? TransparentBackground, int? BackgroundTransparency);
     private sealed record AutoStartRequest(bool? Enabled, bool? Prompted);

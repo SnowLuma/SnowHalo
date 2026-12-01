@@ -39,9 +39,6 @@ internal static class LocalFiles
     public static void WriteText(string path, string text) =>
         WriteAtomically(path, temporary => File.WriteAllText(temporary, text));
 
-    public static void WriteBytes(string path, byte[] bytes) =>
-        WriteAtomically(path, temporary => File.WriteAllBytes(temporary, bytes));
-
     private static void WriteAtomically(string path, Action<string> write)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);

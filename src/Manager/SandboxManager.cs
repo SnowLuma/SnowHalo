@@ -111,16 +111,13 @@ internal sealed class SandboxManager
                 if (prop.Value.ValueKind != JsonValueKind.Object) continue;
                 long used = prop.Value.TryGetProperty("used", out var u) && u.TryGetInt64(out var uv) ? uv : 0;
                 long max = prop.Value.TryGetProperty("max", out var m) && m.TryGetInt64(out var mv) ? mv : 0;
-                string? model = TryGetStr(prop.Value, "model");
+                string? model = LocalFiles.ReadJsonString(prop.Value, "model");
                 if (max > 0 || used > 0) map[prop.Name] = new CachedContextEntry(used, max, model);
             }
         }
         catch { }
         return map;
     }
-
-    private static string? TryGetStr(JsonElement el, string key) =>
-        LocalFiles.ReadJsonString(el, key);
 
     public CodeSandboxSettings ReadCodeSandboxSettings()
     {

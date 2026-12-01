@@ -1,5 +1,5 @@
 (() => {
-  if (window.__snowhaloPageWired) return;
+  if (window.__snowhaloPageWired || !location.protocol.startsWith('http')) return;
   window.__snowhaloPageWired = true;
 
   const LEVELS = [
@@ -254,8 +254,9 @@
   };
 
   const origFetch = window.fetch;
+  let wrappedFetch = null;
   if (typeof origFetch === 'function' && !origFetch.__snowhaloWrapped) {
-    const wrappedFetch = function(input, init) {
+    wrappedFetch = function(input, init) {
       const url = typeof input === 'string' ? input : input?.url || '';
       const lsPos = url.indexOf(LS_PREFIX);
       if (lsPos === -1) return origFetch.apply(this, arguments);
@@ -307,8 +308,22 @@
       return promise;
     };
     wrappedFetch.__snowhaloWrapped = true;
-    window.fetch = wrappedFetch;
   }
+
+  const syncFetchHook = () => {
+    if (!wrappedFetch || typeof origFetch !== 'function') return;
+    const enabled = shState.contextDisplay !== false;
+    if (enabled && window.fetch === origFetch) {
+      window.fetch = wrappedFetch;
+    } else if (!enabled && window.fetch === wrappedFetch) {
+      window.fetch = origFetch;
+      if (refreshTimer) {
+        clearTimeout(refreshTimer);
+        refreshTimer = 0;
+      }
+    }
+  };
+  syncFetchHook();
 
   const rpcCall = async (method, payload) => {
     const tok = readCsrf();
@@ -704,6 +719,7 @@
     shState = { ...shState, ...next };
     window.__snowhaloMarkdownMenu = shState.markdownMenu !== false;
     document.documentElement.classList.toggle('sh-hide-voice', shState.hideVoiceButtons !== false);
+    syncFetchHook();
     renderAllButtons();
   };
 
@@ -801,8 +817,6 @@
     );
     (document.body || document.documentElement).appendChild(menu);
   }, true);
-
-  if (!location.protocol.startsWith('http')) return;
 
   const hasNewFooter = (mutations) => {
     for (const m of mutations) {

@@ -62,10 +62,12 @@ struct RuntimeApi {
 };
 
 constexpr UINT_PTR TimerId = 0x53485743; // "SHWC"
+constexpr UINT MsgWebContentsWired = WM_APP + 1;
 RuntimeApi g_api;
 bool g_apiLoaded = false;
 bool g_installed = false;
 HWND g_targetWindow = nullptr;
+HWND g_notifySink = nullptr;
 volatile LONG g_timerPending = 0;
 volatile LONG g_markdownMenuEnabled = 1;
 volatile LONG g_contextDisplayEnabled = 1;
@@ -138,6 +140,7 @@ void OnUvAsync(void* handle) {
     }
 
     void* isolate = g_api.current();
+    bool ran = false;
     if (isolate && !script.empty()) {
         alignas(16) unsigned char scope[256]{};
         alignas(16) unsigned char catcher[256]{};
@@ -151,10 +154,16 @@ void OnUvAsync(void* handle) {
         if (ctx) {
             g_api.new_string(&str, isolate, script.c_str(), 0, static_cast<int>(script.size()));
             if (str) g_api.compile(&compiled, ctx, str, nullptr);
-            if (compiled) g_api.run(compiled, &result, ctx);
+            if (compiled) {
+                g_api.run(compiled, &result, ctx);
+                ran = true;
+            }
         }
         g_api.catch_dtor(catcher);
         g_api.scope_dtor(scope);
+    }
+    if (!syncOnly && ran && g_notifySink) {
+        PostMessageW(g_notifySink, MsgWebContentsWired, 0, 0);
     }
     g_api.close(handle, OnClosed);
 }
@@ -194,8 +203,9 @@ void SyncConfig(bool markdownMenuEnabled, bool contextDisplayEnabled, bool hideV
     EnqueueUvWork(true);
 }
 
-void Install(HWND mainWindow) {
+void Install(HWND mainWindow, HWND notifySink) {
     if (!mainWindow || !IsWindow(mainWindow)) return;
+    if (notifySink) g_notifySink = notifySink;
     if (g_installed && g_targetWindow == mainWindow) return;
     g_targetWindow = mainWindow;
     g_installed = true;
@@ -209,6 +219,7 @@ void Reset() {
     }
     InterlockedExchange(&g_timerPending, 0);
     g_targetWindow = nullptr;
+    g_notifySink = nullptr;
     g_installed = false;
 }
 

@@ -15,7 +15,13 @@ struct HookEntry {
 };
 
 namespace Detail {
+struct PatchedSlot {
+    void** slot;
+    void* origFn;
+};
+
 inline std::vector<HookEntry> g_entries;
+inline std::vector<PatchedSlot> g_patched;
 inline FARPROC(WINAPI* g_origGetProcAddress)(HMODULE, LPCSTR) = nullptr;
 
 inline bool IEquals(const char* a, const char* b) {
@@ -131,8 +137,10 @@ inline void PatchThunks(BYTE* base, const char* importDll, DWORD namesRva, DWORD
         if (!hook || cur == hook) continue;
         DWORD oldProt{};
         if (!VirtualProtect(&addrThunk->u1.Function, sizeof(void*), PAGE_READWRITE, &oldProt)) continue;
-        InterlockedExchangePointer(reinterpret_cast<void* volatile*>(&addrThunk->u1.Function), hook);
+        auto** slot = reinterpret_cast<void**>(&addrThunk->u1.Function);
+        InterlockedExchangePointer(slot, hook);
         VirtualProtect(&addrThunk->u1.Function, sizeof(void*), oldProt, &oldProt);
+        g_patched.push_back({slot, cur});
     }
 }
 
@@ -188,6 +196,18 @@ inline void Register(const char* dllName, const char* funcName, void* hookFn, vo
 
 inline void Install(bool hookGetProcAddress) {
     Detail::PatchModule(GetModuleHandleW(nullptr), hookGetProcAddress);
+}
+
+inline void Uninstall() {
+    for (auto it = Detail::g_patched.rbegin(); it != Detail::g_patched.rend(); ++it) {
+        if (!it->slot) continue;
+        DWORD oldProt{};
+        if (!VirtualProtect(it->slot, sizeof(void*), PAGE_READWRITE, &oldProt)) continue;
+        InterlockedExchangePointer(it->slot, it->origFn);
+        VirtualProtect(it->slot, sizeof(void*), oldProt, &oldProt);
+    }
+    Detail::g_patched.clear();
+    Detail::g_entries.clear();
 }
 
 inline FARPROC RealGetProcAddress(HMODULE mod, LPCSTR name) {

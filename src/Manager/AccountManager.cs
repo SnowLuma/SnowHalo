@@ -113,13 +113,6 @@ internal sealed class AccountManager(string dataDirectory)
         return SaveFromRawJson(credJson, null);
     }
 
-    public AccountSummaryView CaptureCurrentAccount(string? customLabel = null)
-    {
-        var raw = CredentialVault.ReadGenericCredential()
-            ?? throw new UserError("本机 Antigravity 当前未登录（Windows 凭据管理器中无 gemini:antigravity 凭据）。");
-        return SaveFromRawJson(raw, customLabel);
-    }
-
     public void EnsureLiveAccountCaptured()
     {
         var raw = CredentialVault.ReadGenericCredential();
