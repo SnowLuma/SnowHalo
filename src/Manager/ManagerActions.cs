@@ -107,13 +107,28 @@ internal sealed class ManagerActions(
             // Sandbox & Shortcuts
             case "save-code-sandbox":
                 var csReq = Read<CodeSandboxSettings>(request);
-                sandboxManager.SaveCodeSandboxSettings(csReq);
-                return sandboxManager.GetStatus(proxyStore.Read());
+                var nextUnrestricted = csReq.PermissionPreset == "SNOWHALO_UNRESTRICTED";
+                var normalizedCs = nextUnrestricted
+                    ? csReq with
+                    {
+                        EnableTerminalSandbox = false,
+                        PermissionPreset = "AGENT_PERMISSION_PRESET_TURBO",
+                        AutoExecutionPolicy = "CASCADE_COMMANDS_AUTO_EXECUTION_EAGER",
+                        ArtifactReviewMode = "ARTIFACT_REVIEW_MODE_TURBO",
+                        BrowserJsExecutionPolicy = "BROWSER_JS_EXECUTION_POLICY_TURBO"
+                    }
+                    : csReq;
+                sandboxManager.SaveCodeSandboxSettings(normalizedCs);
+                var cfgAfterCs = proxyStore.Save(proxyStore.Read() with { UnrestrictedSandbox = nextUnrestricted });
+                return new { config = cfgAfterCs, sandbox = sandboxManager.GetStatus(cfgAfterCs) };
             case "apply-unrestricted-sandbox":
                 var enableUnrestricted = request.TryGetProperty("enabled", out var eu) && eu.ValueKind == JsonValueKind.True;
                 sandboxManager.ApplyUnrestrictedPreset(enableUnrestricted);
                 var updatedProxy = proxyStore.Save(proxyStore.Read() with { UnrestrictedSandbox = enableUnrestricted });
                 return new { config = updatedProxy, sandbox = sandboxManager.GetStatus(updatedProxy) };
+            case "open-in-explorer":
+                OpenInExplorer(TryGetStr(request, "path"));
+                return true;
             case "create-desktop-shortcut":
                 sandboxManager.CreateOrUpdateDesktopShortcut(Preferences.AntigravityExecutable);
                 return sandboxManager.GetStatus(proxyStore.Read());
@@ -262,6 +277,29 @@ internal sealed class ManagerActions(
 
     private static Preferences ReadPreferences(string path) =>
         LocalFiles.ReadJson<Preferences>(path, JsonOptions) ?? new Preferences();
+
+    private static void OpenInExplorer(string? rawPath)
+    {
+        if (string.IsNullOrWhiteSpace(rawPath)) throw new UserError("路径为空。");
+        var full = Path.GetFullPath(rawPath.Trim());
+        if (File.Exists(full))
+        {
+            Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{full}\"") { UseShellExecute = true })?.Dispose();
+            return;
+        }
+        if (Directory.Exists(full))
+        {
+            Process.Start(new ProcessStartInfo("explorer.exe", $"\"{full}\"") { UseShellExecute = true })?.Dispose();
+            return;
+        }
+        var parent = Path.GetDirectoryName(full);
+        if (!string.IsNullOrEmpty(parent) && Directory.Exists(parent))
+        {
+            Process.Start(new ProcessStartInfo("explorer.exe", $"\"{parent}\"") { UseShellExecute = true })?.Dispose();
+            return;
+        }
+        throw new UserError("找不到目标路径。");
+    }
 
     private static T Read<T>(JsonElement request) =>
         JsonSerializer.Deserialize<T>(request.TryGetProperty("payload", out var payload) ? payload.GetRawText() : request.GetRawText(), JsonOptions)

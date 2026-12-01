@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { windowAction } from '../bridge';
 import type { Appearance, Preferences, State } from '../model';
+import { FilePathLink } from './common/FilePathLink';
 
 interface Props {
   app: State['app'];
@@ -58,7 +59,7 @@ export function PreferencesPage({
               )}
               <button disabled={!!busy} onClick={() => changeClient('pick-antigravity-path')}>选择文件</button>
             </div>
-            {clientPath && <p className="path" title={clientPath}>{clientPath}</p>}
+            {clientPath && <div style={{ gridColumn: '1 / -1', minWidth: 0 }}><FilePathLink path={clientPath} /></div>}
             {(client.error || !clientPath) && (
               <p className="preference-note">{client.error || '未检测到 Antigravity.exe'}</p>
             )}

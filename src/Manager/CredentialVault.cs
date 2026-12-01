@@ -58,58 +58,32 @@ internal static class CredentialVault
         }
     }
 
-    public static string ProtectString(string plainText)
+    // Legacy DPAPI migration helper only; new saves are stored in plain JSON.
+    public static string? TryUnprotectLegacyString(string cipherBase64)
     {
-        if (string.IsNullOrEmpty(plainText)) return "";
-        var plainBytes = Encoding.UTF8.GetBytes(plainText);
-        var inBlob = AllocBlob(plainBytes);
-        var outBlob = new DATA_BLOB();
+        if (string.IsNullOrEmpty(cipherBase64)) return null;
         try
         {
-            if (!CryptProtectData(ref inBlob, "SnowHaloVault", IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 0x01 /* CRYPTPROTECT_UI_FORBIDDEN */, ref outBlob))
-                throw new Win32Exception(Marshal.GetLastWin32Error());
-            var encrypted = new byte[outBlob.cbData];
-            Marshal.Copy(outBlob.pbData, encrypted, 0, encrypted.Length);
-            return Convert.ToBase64String(encrypted);
+            var cipherBytes = Convert.FromBase64String(cipherBase64);
+            var ptr = Marshal.AllocHGlobal(cipherBytes.Length);
+            var outBlob = new DATA_BLOB();
+            try
+            {
+                Marshal.Copy(cipherBytes, 0, ptr, cipherBytes.Length);
+                var inBlob = new DATA_BLOB { cbData = (uint)cipherBytes.Length, pbData = ptr };
+                if (!CryptUnprotectData(ref inBlob, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 0x01, ref outBlob))
+                    return null;
+                var plain = new byte[outBlob.cbData];
+                Marshal.Copy(outBlob.pbData, plain, 0, plain.Length);
+                return Encoding.UTF8.GetString(plain);
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(ptr);
+                if (outBlob.pbData != IntPtr.Zero) LocalFree(outBlob.pbData);
+            }
         }
-        finally
-        {
-            FreeBlob(inBlob);
-            if (outBlob.pbData != IntPtr.Zero) LocalFree(outBlob.pbData);
-        }
-    }
-
-    public static string UnprotectString(string cipherBase64)
-    {
-        if (string.IsNullOrEmpty(cipherBase64)) return "";
-        var cipherBytes = Convert.FromBase64String(cipherBase64);
-        var inBlob = AllocBlob(cipherBytes);
-        var outBlob = new DATA_BLOB();
-        try
-        {
-            if (!CryptUnprotectData(ref inBlob, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 0x01, ref outBlob))
-                throw new Win32Exception(Marshal.GetLastWin32Error());
-            var plain = new byte[outBlob.cbData];
-            Marshal.Copy(outBlob.pbData, plain, 0, plain.Length);
-            return Encoding.UTF8.GetString(plain);
-        }
-        finally
-        {
-            FreeBlob(inBlob);
-            if (outBlob.pbData != IntPtr.Zero) LocalFree(outBlob.pbData);
-        }
-    }
-
-    private static DATA_BLOB AllocBlob(byte[] bytes)
-    {
-        var ptr = Marshal.AllocHGlobal(bytes.Length);
-        Marshal.Copy(bytes, 0, ptr, bytes.Length);
-        return new DATA_BLOB { cbData = (uint)bytes.Length, pbData = ptr };
-    }
-
-    private static void FreeBlob(DATA_BLOB blob)
-    {
-        if (blob.pbData != IntPtr.Zero) Marshal.FreeHGlobal(blob.pbData);
+        catch { return null; }
     }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -144,10 +118,6 @@ internal static class CredentialVault
 
     [DllImport("advapi32.dll")]
     private static extern void CredFree(IntPtr buffer);
-
-    [DllImport("crypt32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool CryptProtectData(ref DATA_BLOB pDataIn, string? szDataDescr, IntPtr pOptionalEntropy,
-        IntPtr pvReserved, IntPtr pPromptStruct, uint dwFlags, ref DATA_BLOB pDataOut);
 
     [DllImport("crypt32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool CryptUnprotectData(ref DATA_BLOB pDataIn, IntPtr ppszDataDescr, IntPtr pOptionalEntropy,

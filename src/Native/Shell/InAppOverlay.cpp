@@ -121,6 +121,74 @@ std::string BuildScript(const ProxyConfig& cfg) {
       const pageJs = `(() => {
         const cfg = ${stateJson};
         const rootId = 'snowhalo-hud-root';
+        if (!window.__snowhaloCtxWired) {
+          window.__snowhaloCtxWired = true;
+          const menuId = 'snowhalo-ctx-menu';
+          const closeMenu = () => { const m = document.getElementById(menuId); if (m) m.remove(); };
+          const extractPath = (target) => {
+            const a = target?.closest?.('a[href]');
+            if (a) {
+              const href = a.getAttribute('href') || '';
+              if (/^file:\/\//i.test(href)) {
+                let p = decodeURIComponent(href.replace(/^file:\/+/i, '')).split(/[?#]/)[0];
+                if (/^\/[A-Za-z]:/.test(p)) p = p.slice(1);
+                return p.replace(/\//g, '\\');
+              }
+            }
+            const sel = (window.getSelection?.()?.toString() || '').trim();
+            const cand = sel || (target?.closest?.('code, a, span, p, li, td')?.textContent || '').trim();
+            const m = cand.match(/^([A-Za-z]:[\\\/][^<>:"|?*\r\n]+|\\\\[^\\\/]+[\\\/][^<>:"|?*\r\n]+)/);
+            if (!m) return '';
+            let p = m[1].trim().replace(/[),.;:'"]+$/, '');
+            p = p.replace(/#L\d+(?:-L?\d+)?$/i, '').replace(/:\d+(?::\d+)?$/, '');
+            return p.replace(/\//g, '\\');
+          };
+          document.addEventListener('click', closeMenu, true);
+          document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(); }, true);
+          document.addEventListener('contextmenu', (e) => {
+            closeMenu();
+            const fsPath = extractPath(e.target);
+            if (!fsPath) return;
+            e.preventDefault();
+            e.stopPropagation();
+            const menu = document.createElement('div');
+            menu.id = menuId;
+            Object.assign(menu.style, {
+              position: 'fixed',
+              left: Math.min(e.clientX, window.innerWidth - 190) + 'px',
+              top: Math.min(e.clientY, window.innerHeight - 80) + 'px',
+              zIndex: '1000000',
+              minWidth: '176px',
+              padding: '4px',
+              borderRadius: '8px',
+              border: '1px solid rgba(148,163,184,0.28)',
+              background: 'rgba(20, 27, 34, 0.94)',
+              backdropFilter: 'blur(14px)',
+              boxShadow: '0 8px 24px rgba(0,0,0,0.36)',
+              display: 'grid',
+              gap: '2px',
+              fontFamily: '"Segoe UI Variable Text", "Microsoft YaHei UI", system-ui, sans-serif',
+              fontSize: '12px'
+            });
+            const mkItem = (label, onClick) => {
+              const btn = document.createElement('button');
+              btn.type = 'button';
+              btn.textContent = label;
+              Object.assign(btn.style, {
+                textAlign: 'left', padding: '6px 10px', border: '0', borderRadius: '5px',
+                background: 'transparent', color: '#e6f1f5', cursor: 'pointer'
+              });
+              btn.onmouseenter = () => { btn.style.background = 'rgba(255,255,255,0.1)'; };
+              btn.onmouseleave = () => { btn.style.background = 'transparent'; };
+              btn.onclick = (ev) => { ev.stopPropagation(); closeMenu(); onClick(); };
+              return btn;
+            };
+            menu.appendChild(mkItem('在资源管理器中打开', () => console.debug('__SNOWHALO_REVEAL__:' + fsPath)));
+            menu.appendChild(mkItem('复制路径', () => navigator.clipboard?.writeText(fsPath).catch(() => {})));
+            (document.body || document.documentElement).appendChild(menu);
+          }, true);
+        }
+
         let root = document.getElementById(rootId);
         if (!cfg.enabled) { if (root) root.remove(); return; }
 
@@ -266,6 +334,22 @@ std::string BuildScript(const ProxyConfig& cfg) {
       win.webContents.on('console-message', (_event, _level, message) => {
         if (message === '__SNOWHALO_CMD__:open') {
           shell.openExternal('snowhalo://open').catch(() => {});
+        } else if (typeof message === 'string' && message.startsWith('__SNOWHALO_REVEAL__:')) {
+          try {
+            const fs = process.getBuiltinModule('fs');
+            const path = process.getBuiltinModule('path');
+            let target = message.slice('__SNOWHALO_REVEAL__:'.length).trim();
+            if (target) {
+              if (fs.existsSync(target)) {
+                const st = fs.statSync(target);
+                if (st.isDirectory()) shell.openPath(target).catch(() => {});
+                else shell.showItemInFolder(target);
+              } else {
+                const parent = path.dirname(target);
+                if (fs.existsSync(parent)) shell.openPath(parent).catch(() => {});
+              }
+            }
+          } catch (_) {}
         }
       });
     };

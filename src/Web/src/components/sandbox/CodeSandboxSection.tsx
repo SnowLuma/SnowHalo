@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { CodeSandboxSettings, SandboxStatus, SnowHaloProxyConfig } from '../../model';
 import { ActionButton } from '../common/ActionButton';
-import { LineInput } from '../common/LineInput';
+import { FilePathLink } from '../common/FilePathLink';
 import { SectionBlock } from '../common/SectionBlock';
 import { SettingRow } from '../common/SettingRow';
 import { SwitchRow } from '../common/SwitchRow';
@@ -35,6 +35,11 @@ export function CodeSandboxSection({
     setAllowInput(sandbox.codeSandbox.allowGrants.join('\n'));
   }, [sandbox.codeSandbox]);
 
+  const effectiveLevel =
+    proxyConfig.unrestricted_sandbox && !cs.enableTerminalSandbox && cs.permissionPreset === 'AGENT_PERMISSION_PRESET_TURBO'
+      ? 'SNOWHALO_UNRESTRICTED'
+      : cs.permissionPreset;
+
   const commitCodeSandbox = async (next: CodeSandboxSettings, allowText?: string) => {
     const grants = (allowText ?? allowInput)
       .split(/\r?\n/)
@@ -46,6 +51,48 @@ export function CodeSandboxSection({
   return (
     <>
       <SectionBlock title="代码执行沙盒">
+        <SettingRow label="沙盒等级">
+          <select
+            disabled={!!busy}
+            value={effectiveLevel}
+            onChange={(e) => {
+              const val = e.currentTarget.value as CodeSandboxSettings['permissionPreset'];
+              const next: CodeSandboxSettings =
+                val === 'SNOWHALO_UNRESTRICTED'
+                  ? {
+                      ...cs,
+                      enableTerminalSandbox: false,
+                      permissionPreset: 'SNOWHALO_UNRESTRICTED',
+                      autoExecutionPolicy: 'CASCADE_COMMANDS_AUTO_EXECUTION_EAGER',
+                      artifactReviewMode: 'ARTIFACT_REVIEW_MODE_TURBO',
+                      browserJsExecutionPolicy: 'BROWSER_JS_EXECUTION_POLICY_TURBO'
+                    }
+                  : {
+                      ...cs,
+                      enableTerminalSandbox: val !== 'AGENT_PERMISSION_PRESET_TURBO' && val !== 'AGENT_PERMISSION_PRESET_REQUEST_REVIEW',
+                      permissionPreset: val
+                    };
+              setCs(next);
+              void commitCodeSandbox(next);
+            }}
+          >
+            <option value="SNOWHALO_UNRESTRICTED">无限制（SnowHalo 直通 · 不隔离桌面）</option>
+            <option value="AGENT_PERMISSION_PRESET_TURBO">Turbo（Antigravity 原生）</option>
+            <option value="AGENT_PERMISSION_PRESET_AUTO">Auto</option>
+            <option value="AGENT_PERMISSION_PRESET_DEFAULT">Default</option>
+            <option value="AGENT_PERMISSION_PRESET_VETTED">Vetted</option>
+            <option value="AGENT_PERMISSION_PRESET_REQUEST_REVIEW">Request Review</option>
+          </select>
+        </SettingRow>
+
+        <SwitchRow
+          label="旁路桌面与令牌隔离"
+          hint="拦截 exebox CreateDesktop / SecurityCapabilities / JobUI 限制，代码直接在当前桌面运行"
+          checked={proxyConfig.unrestricted_sandbox}
+          disabled={!!busy}
+          onChange={(checked) => void onSaveProxyConfig({ ...proxyConfig, unrestricted_sandbox: checked })}
+        />
+
         <SwitchRow
           label="关闭终端沙盒"
           checked={!cs.enableTerminalSandbox}
@@ -56,24 +103,6 @@ export function CodeSandboxSection({
             void commitCodeSandbox(next);
           }}
         />
-
-        <SettingRow label="权限预设">
-          <select
-            disabled={!!busy}
-            value={cs.permissionPreset}
-            onChange={(e) => {
-              const next = { ...cs, permissionPreset: e.currentTarget.value as CodeSandboxSettings['permissionPreset'] };
-              setCs(next);
-              void commitCodeSandbox(next);
-            }}
-          >
-            <option value="AGENT_PERMISSION_PRESET_TURBO">Turbo（无限制）</option>
-            <option value="AGENT_PERMISSION_PRESET_AUTO">Auto（沙盒自动）</option>
-            <option value="AGENT_PERMISSION_PRESET_DEFAULT">Default（标准）</option>
-            <option value="AGENT_PERMISSION_PRESET_VETTED">Vetted（仅核准）</option>
-            <option value="AGENT_PERMISSION_PRESET_REQUEST_REVIEW">Request Review（每次确认）</option>
-          </select>
-        </SettingRow>
 
         <SettingRow label="命令自动执行">
           <select
@@ -102,7 +131,7 @@ export function CodeSandboxSection({
               void commitCodeSandbox(next);
             }}
           >
-            <option value="ARTIFACT_REVIEW_MODE_TURBO">Turbo（免确认）</option>
+            <option value="ARTIFACT_REVIEW_MODE_TURBO">Turbo</option>
             <option value="ARTIFACT_REVIEW_MODE_AUTO">Auto</option>
             <option value="ARTIFACT_REVIEW_MODE_ALWAYS">Always</option>
           </select>
@@ -121,7 +150,7 @@ export function CodeSandboxSection({
               void commitCodeSandbox(next);
             }}
           >
-            <option value="BROWSER_JS_EXECUTION_POLICY_TURBO">Turbo（无限制）</option>
+            <option value="BROWSER_JS_EXECUTION_POLICY_TURBO">Turbo</option>
             <option value="BROWSER_JS_EXECUTION_POLICY_MODEL_DECIDES">Model Decides</option>
             <option value="BROWSER_JS_EXECUTION_POLICY_ALWAYS_ASK">Always Ask</option>
             <option value="BROWSER_JS_EXECUTION_POLICY_DISABLED">Disabled</option>
@@ -131,7 +160,6 @@ export function CodeSandboxSection({
         <div className="field-row" style={{ alignItems: 'start' }}>
           <div className="field-label" style={{ paddingTop: 6 }}>
             <span>命令白名单</span>
-            <small>每行一条</small>
           </div>
           <div style={{ display: 'grid', gap: 8 }}>
             <textarea
@@ -163,18 +191,11 @@ export function CodeSandboxSection({
         </div>
 
         <SettingRow label="配置文件">
-          <span className="path" title={sandbox.geminiConfigPath}>{sandbox.geminiConfigPath}</span>
+          <FilePathLink path={sandbox.geminiConfigPath} />
         </SettingRow>
       </SectionBlock>
 
       <SectionBlock title="启动与工具">
-        <SwitchRow
-          label="进程禁用沙盒"
-          hint="--no-sandbox"
-          checked={proxyConfig.unrestricted_sandbox}
-          disabled={!!busy}
-          onChange={(checked) => void onSaveProxyConfig({ ...proxyConfig, unrestricted_sandbox: checked })}
-        />
         <SwitchRow
           label="子进程继承注入"
           checked={proxyConfig.child_injection}
@@ -182,7 +203,7 @@ export function CodeSandboxSection({
           onChange={(checked) => void onSaveProxyConfig({ ...proxyConfig, child_injection: checked })}
         />
         <SettingRow label="桌面快捷方式">
-          <span className="path">{sandbox.shortcutExists ? sandbox.shortcutPath : '未创建'}</span>
+          {sandbox.shortcutExists ? <FilePathLink path={sandbox.shortcutPath} /> : <span className="path">未创建</span>}
           <div style={{ display: 'flex', gap: 4 }}>
             <ActionButton variant="primary" size="small" disabled={!!busy} onClick={() => void onCreateShortcut()}>
               {sandbox.shortcutExists ? '更新' : '创建'}
@@ -195,7 +216,7 @@ export function CodeSandboxSection({
           </div>
         </SettingRow>
         <SettingRow label="agy 脚本">
-          <LineInput mono readOnly value={sandbox.agyHelperExists ? sandbox.agyHelperPath : '未生成'} />
+          {sandbox.agyHelperExists ? <FilePathLink path={sandbox.agyHelperPath} /> : <span className="path">未生成</span>}
           <ActionButton size="small" disabled={!!busy} onClick={() => void onCreateAgyHelper()}>
             {sandbox.agyHelperExists ? '更新' : '生成'}
           </ActionButton>

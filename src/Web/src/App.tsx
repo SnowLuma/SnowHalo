@@ -142,8 +142,8 @@ export function App() {
 
   async function saveCodeSandbox(next: CodeSandboxSettings) {
     await run('save-code-sandbox', async () => {
-      const sb = await send<SandboxStatus>('save-code-sandbox', { payload: next });
-      setState((prev) => prev && { ...prev, sandbox: sb });
+      const res = await send<{ config: SnowHaloProxyConfig; sandbox: SandboxStatus }>('save-code-sandbox', { payload: next });
+      setState((prev) => prev && { ...prev, proxyConfig: res.config, sandbox: res.sandbox });
       setToast({ message: '已保存沙盒配置' });
     });
   }

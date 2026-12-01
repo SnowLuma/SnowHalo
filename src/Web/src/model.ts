@@ -108,6 +108,7 @@ export interface LiveAccount {
 export interface CodeSandboxSettings {
   enableTerminalSandbox: boolean;
   permissionPreset:
+    | 'SNOWHALO_UNRESTRICTED'
     | 'AGENT_PERMISSION_PRESET_TURBO'
     | 'AGENT_PERMISSION_PRESET_AUTO'
     | 'AGENT_PERMISSION_PRESET_DEFAULT'

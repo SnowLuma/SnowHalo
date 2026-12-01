@@ -70,6 +70,44 @@ button:focus-visible, input[type="checkbox"]:focus-visible, input[type="radio"]:
 h1, h2, h3, p { margin: 0; }
 
 .path { display: block; overflow: hidden; color: var(--muted); font: 12px/1.55 var(--mono); text-overflow: ellipsis; white-space: nowrap; }
+.path-link {
+  display: block;
+  max-width: 100%;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: 12px/1.55 var(--mono);
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.path-link:hover { color: #18565c; text-decoration: underline; text-underline-offset: 3px; }
+.ctx-menu {
+  position: fixed;
+  z-index: 40;
+  min-width: 162px;
+  padding: 4px;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  background: #edf5f6f5;
+  backdrop-filter: blur(20px);
+  box-shadow: 0 10px 26px #192f3524;
+  display: grid;
+  gap: 2px;
+}
+.ctx-menu button {
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  text-align: left;
+  font-size: 12.5px;
+  color: var(--text);
+}
+.ctx-menu button:hover { background: var(--hover); color: #18565c; }
 .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .num { font-variant-numeric: tabular-nums; }
 
