@@ -218,9 +218,9 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
 
         g_selfModule = module;
         g_config = SnowHalo::LoadProxyConfig();
-        SnowHalo::HookEngine::Init(module);
+        SnowHalo::HookEngine::Init();
         SnowHalo::ProcessHook::Register(module, g_config);
-        SnowHalo::HookEngine::InstallAll();
+        SnowHalo::HookEngine::Install(isLs);
 
         if (isMain) {
             StartConfigWatch();

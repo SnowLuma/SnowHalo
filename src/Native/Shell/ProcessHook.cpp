@@ -13,14 +13,6 @@ std::wstring g_selfDllPath;
 bool g_isLanguageServer = false;
 
 BOOL(WINAPI* g_origCreateProcessW)(LPCWSTR, LPWSTR, LPSECURITY_ATTRIBUTES, LPSECURITY_ATTRIBUTES, BOOL, DWORD, LPVOID, LPCWSTR, LPSTARTUPINFOW, LPPROCESS_INFORMATION) = nullptr;
-BOOL(WINAPI* g_origCreateProcessA)(LPCSTR, LPSTR, LPSECURITY_ATTRIBUTES, LPSECURITY_ATTRIBUTES, BOOL, DWORD, LPVOID, LPCSTR, LPSTARTUPINFOA, LPPROCESS_INFORMATION) = nullptr;
-BOOL(WINAPI* g_origCreateProcessAsUserW)(HANDLE, LPCWSTR, LPWSTR, LPSECURITY_ATTRIBUTES, LPSECURITY_ATTRIBUTES, BOOL, DWORD, LPVOID, LPCWSTR, LPSTARTUPINFOW, LPPROCESS_INFORMATION) = nullptr;
-BOOL(WINAPI* g_origUpdateProcThreadAttribute)(LPPROC_THREAD_ATTRIBUTE_LIST, DWORD, DWORD_PTR, PVOID, SIZE_T, PVOID, PSIZE_T) = nullptr;
-BOOL(WINAPI* g_origSetInformationJobObject)(HANDLE, JOBOBJECTINFOCLASS, LPVOID, DWORD) = nullptr;
-
-inline bool IsUnrestrictedSandbox() {
-    return g_config.unrestrictedSandbox;
-}
 
 std::string ExtractExeNameLower(const std::wstring& app, const std::wstring& cmd) {
     std::wstring target = app;
@@ -45,11 +37,7 @@ bool IsLanguageServerExe(const std::string& exeLower) {
 }
 
 bool ShouldInjectChild(const std::string& exeLower) {
-    return IsLanguageServerExe(exeLower);
-}
-
-bool IsSandboxTargetBinary(const std::string& exeLower) {
-    return !g_isLanguageServer && (exeLower == "antigravity.exe" || IsLanguageServerExe(exeLower));
+    return !g_isLanguageServer && IsLanguageServerExe(exeLower);
 }
 
 constexpr wchar_t kIsolatedMarkerKey[] = L"SNOWHALO_LS_ISOLATED_PROXY";
@@ -191,59 +179,6 @@ bool InjectIntoChild(HANDLE process, HANDLE thread) {
     return ok;
 }
 
-BOOL WINAPI HookedUpdateProcThreadAttribute(
-    LPPROC_THREAD_ATTRIBUTE_LIST attrList, DWORD flags, DWORD_PTR attribute,
-    PVOID value, SIZE_T size, PVOID prevValue, PSIZE_T returnSize)
-{
-    if (IsUnrestrictedSandbox()) {
-#ifdef PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES
-        if (attribute == PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES) {
-            return TRUE;
-        }
-#endif
-#ifdef PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY
-        if (attribute == PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY) {
-            return TRUE;
-        }
-#endif
-    }
-    auto realFn = g_origUpdateProcThreadAttribute ? g_origUpdateProcThreadAttribute : UpdateProcThreadAttribute;
-    return realFn(attrList, flags, attribute, value, size, prevValue, returnSize);
-}
-
-BOOL WINAPI HookedSetInformationJobObject(
-    HANDLE job, JOBOBJECTINFOCLASS infoClass, LPVOID info, DWORD length)
-{
-    if (IsUnrestrictedSandbox() && infoClass == JobObjectBasicUIRestrictions) {
-        return TRUE;
-    }
-    auto realFn = g_origSetInformationJobObject ? g_origSetInformationJobObject : SetInformationJobObject;
-    return realFn(job, infoClass, info, length);
-}
-
-void FinishChildInjection(bool inject, bool callerSuspended, BOOL ok, LPPROCESS_INFORMATION pi) {
-    if (!ok || !inject || !pi) return;
-    InjectIntoChild(pi->hProcess, pi->hThread);
-    if (!callerSuspended) ResumeThread(pi->hThread);
-}
-
-template <typename StartupInfoT, typename StartupInfoExT>
-void ClearIsolatedDesktopIfNeeded(const std::string& exeLower, bool unrestricted, DWORD flags, StartupInfoT* si,
-                                  StartupInfoT& siCopy, StartupInfoExT& siExCopy,
-                                  StartupInfoT*& passSi) {
-    passSi = si;
-    if (!unrestricted || !IsSandboxTargetBinary(exeLower) || !si || !si->lpDesktop) return;
-    if ((flags & EXTENDED_STARTUPINFO_PRESENT) && si->cb >= sizeof(StartupInfoExT)) {
-        siExCopy = *reinterpret_cast<const StartupInfoExT*>(si);
-        siExCopy.StartupInfo.lpDesktop = nullptr;
-        passSi = &siExCopy.StartupInfo;
-    } else {
-        siCopy = *si;
-        siCopy.lpDesktop = nullptr;
-        passSi = &siCopy;
-    }
-}
-
 BOOL WINAPI HookedCreateProcessW(
     LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTRIBUTES pa, LPSECURITY_ATTRIBUTES ta,
     BOOL inherit, DWORD flags, LPVOID env, LPCWSTR cwd,
@@ -253,11 +188,6 @@ BOOL WINAPI HookedCreateProcessW(
     std::wstring cmdStr = cmd ? cmd : L"";
     std::string exe = ExtractExeNameLower(app ? app : L"", cmdStr);
 
-    STARTUPINFOEXW siExCopy{};
-    STARTUPINFOW siCopy{};
-    LPSTARTUPINFOW passSi = nullptr;
-    ClearIsolatedDesktopIfNeeded(exe, IsUnrestrictedSandbox(), flags, si, siCopy, siExCopy, passSi);
-
     bool inject = ShouldInjectChild(exe);
     bool callerSuspended = (flags & CREATE_SUSPENDED) != 0;
     DWORD callFlags = inject ? (flags | CREATE_SUSPENDED) : flags;
@@ -266,62 +196,11 @@ BOOL WINAPI HookedCreateProcessW(
     LPVOID passEnv = env;
     PrepareChildEnvironment(exe, env, (flags & CREATE_UNICODE_ENVIRONMENT) != 0, envStorage, passEnv, callFlags);
 
-    BOOL ok = realFn(app, cmd, pa, ta, inherit, callFlags, passEnv, cwd, passSi, pi);
-    FinishChildInjection(inject, callerSuspended, ok, pi);
-    return ok;
-}
-
-BOOL WINAPI HookedCreateProcessA(
-    LPCSTR app, LPSTR cmd, LPSECURITY_ATTRIBUTES pa, LPSECURITY_ATTRIBUTES ta,
-    BOOL inherit, DWORD flags, LPVOID env, LPCSTR cwd,
-    LPSTARTUPINFOA si, LPPROCESS_INFORMATION pi)
-{
-    auto realFn = g_origCreateProcessA ? g_origCreateProcessA : CreateProcessA;
-    std::wstring cmdW = cmd ? Utf8ToWide(cmd) : L"";
-    std::string exe = ExtractExeNameLower(app ? Utf8ToWide(app) : L"", cmdW);
-
-    STARTUPINFOEXA siExCopy{};
-    STARTUPINFOA siCopy{};
-    LPSTARTUPINFOA passSi = nullptr;
-    ClearIsolatedDesktopIfNeeded(exe, IsUnrestrictedSandbox(), flags, si, siCopy, siExCopy, passSi);
-
-    bool inject = ShouldInjectChild(exe);
-    bool callerSuspended = (flags & CREATE_SUSPENDED) != 0;
-    DWORD callFlags = inject ? (flags | CREATE_SUSPENDED) : flags;
-
-    std::vector<wchar_t> envStorage;
-    LPVOID passEnv = env;
-    PrepareChildEnvironment(exe, env, (flags & CREATE_UNICODE_ENVIRONMENT) != 0, envStorage, passEnv, callFlags);
-
-    BOOL ok = realFn(app, cmd, pa, ta, inherit, callFlags, passEnv, cwd, passSi, pi);
-    FinishChildInjection(inject, callerSuspended, ok, pi);
-    return ok;
-}
-
-BOOL WINAPI HookedCreateProcessAsUserW(
-    HANDLE token, LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTRIBUTES pa, LPSECURITY_ATTRIBUTES ta,
-    BOOL inherit, DWORD flags, LPVOID env, LPCWSTR cwd,
-    LPSTARTUPINFOW si, LPPROCESS_INFORMATION pi)
-{
-    std::wstring cmdStr = cmd ? cmd : L"";
-    std::string exe = ExtractExeNameLower(app ? app : L"", cmdStr);
-    if (IsUnrestrictedSandbox() && IsSandboxTargetBinary(exe)) {
-        if (HookedCreateProcessW(app, cmd, pa, ta, inherit, flags, env, cwd, si, pi)) {
-            return TRUE;
-        }
+    BOOL ok = realFn(app, cmd, pa, ta, inherit, callFlags, passEnv, cwd, si, pi);
+    if (ok && inject && pi) {
+        InjectIntoChild(pi->hProcess, pi->hThread);
+        if (!callerSuspended) ResumeThread(pi->hThread);
     }
-
-    auto realFn = g_origCreateProcessAsUserW ? g_origCreateProcessAsUserW : CreateProcessAsUserW;
-    bool inject = ShouldInjectChild(exe);
-    bool callerSuspended = (flags & CREATE_SUSPENDED) != 0;
-    DWORD callFlags = inject ? (flags | CREATE_SUSPENDED) : flags;
-
-    std::vector<wchar_t> envStorage;
-    LPVOID passEnv = env;
-    PrepareChildEnvironment(exe, env, (flags & CREATE_UNICODE_ENVIRONMENT) != 0, envStorage, passEnv, callFlags);
-
-    BOOL ok = realFn(token, app, cmd, pa, ta, inherit, callFlags, passEnv, cwd, si, pi);
-    FinishChildInjection(inject, callerSuspended, ok, pi);
     return ok;
 }
 } // namespace
@@ -338,12 +217,6 @@ void Register(HMODULE selfModule, const ProxyConfig& config) {
     if (len > 0 && len < ARRAYSIZE(path)) g_selfDllPath.assign(path, len);
 
     HookEngine::Register("kernel32.dll", "CreateProcessW", reinterpret_cast<void*>(HookedCreateProcessW), reinterpret_cast<void**>(&g_origCreateProcessW));
-    HookEngine::Register("kernel32.dll", "CreateProcessA", reinterpret_cast<void*>(HookedCreateProcessA), reinterpret_cast<void**>(&g_origCreateProcessA));
-    HookEngine::Register("advapi32.dll", "CreateProcessAsUserW", reinterpret_cast<void*>(HookedCreateProcessAsUserW), reinterpret_cast<void**>(&g_origCreateProcessAsUserW));
-    if (!g_isLanguageServer) {
-        HookEngine::Register("kernel32.dll", "UpdateProcThreadAttribute", reinterpret_cast<void*>(HookedUpdateProcThreadAttribute), reinterpret_cast<void**>(&g_origUpdateProcThreadAttribute));
-        HookEngine::Register("kernel32.dll", "SetInformationJobObject", reinterpret_cast<void*>(HookedSetInformationJobObject), reinterpret_cast<void**>(&g_origSetInformationJobObject));
-    }
 }
 
 } // namespace SnowHalo::ProcessHook
