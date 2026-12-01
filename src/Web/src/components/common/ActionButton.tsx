@@ -2,7 +2,7 @@ import type { ButtonHTMLAttributes } from 'react';
 import { cx } from '../../model';
 
 interface Props extends ButtonHTMLAttributes<HTMLButtonElement> {
-  variant?: 'default' | 'primary' | 'solid' | 'danger';
+  variant?: 'default' | 'primary' | 'danger';
   size?: 'normal' | 'small';
   loading?: boolean;
 }

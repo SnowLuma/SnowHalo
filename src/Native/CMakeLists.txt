@@ -11,7 +11,7 @@ add_library(SnowHaloShell SHARED
     Shell/Shell.cpp
     Shell/ProcessHook.cpp
     Shell/ProxyHook.cpp
-    Shell/InAppOverlay.cpp
+    Shell/WebContentsHook.cpp
 )
 target_include_directories(SnowHaloShell PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(SnowHaloShell PRIVATE ws2_32 iphlpapi shell32 user32 ole32 advapi32 shlwapi)

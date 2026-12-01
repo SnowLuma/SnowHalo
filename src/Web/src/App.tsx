@@ -1,13 +1,17 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { send, subscribe, windowAction } from './bridge';
 import { AccountsPage } from './components/AccountsPage';
+import { LogsPage } from './components/LogsPage';
 import { OverviewPage } from './components/OverviewPage';
 import { PreferencesPage } from './components/PreferencesPage';
 import { ProxyPage } from './components/ProxyPage';
-import { SandboxOverlayPage } from './components/SandboxOverlayPage';
 import { TitleBar } from './components/TitleBar';
+import { ExportAccountSubPage, ImportAccountSubPage, RenameAccountSubPage } from './components/accounts/AccountSubPages';
 import { ActionButton } from './components/common/ActionButton';
+import { ProxyConfigSubPage, type ProxySubKind } from './components/proxy/ProxySubPages';
+import { SandboxConfigPage } from './components/sandbox/SandboxConfigPage';
 import type {
+  AccountSummary,
   Appearance,
   CodeSandboxSettings,
   GoogleAvailabilityResult,
@@ -20,22 +24,38 @@ import type {
 } from './model';
 import { useOperations } from './operations';
 
-type Tab = 'overview' | 'accounts' | 'proxy' | 'sandbox';
+type Tab = 'overview' | 'accounts' | 'proxy' | 'logs';
+const PROTOCOL_TABS: Record<string, Tab> = {
+  accounts: 'accounts',
+  proxy: 'proxy',
+  logs: 'logs'
+};
+type SubRoute =
+  | null
+  | { kind: 'sandbox' }
+  | { kind: ProxySubKind }
+  | { kind: 'account-import' }
+  | { kind: 'account-export'; email: string; json: string }
+  | { kind: 'account-rename'; account: AccountSummary };
 
 export function App() {
   const [state, setState] = useState<State | null>(null);
   const [tab, setTab] = useState<Tab>('overview');
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [subRoute, setSubRoute] = useState<SubRoute>(null);
   const [loadError, setLoadError] = useState('');
   const [toast, setToast] = useState<{ message: string; error?: boolean } | null>(null);
   const [diag, setDiag] = useState<GoogleAvailabilityResult | null>(null);
   const [proxyProbe, setProxyProbe] = useState<ProxyProbeResult | null>(null);
   const [logs, setLogs] = useState<string[]>([]);
+
   const maximizedRef = useRef(false);
   const latestRunning = useRef<Running | null>(null);
+  const routeRef = useRef<HTMLElement>(null);
+  const previousDepth = useRef(0);
+  const previousPageKey = useRef('main');
+  const triggerRef = useRef<HTMLElement | null>(null);
   const { busy, execute } = useOperations();
-
-  const report = (message: string) => setToast({ message, error: true });
 
   async function refresh() {
     const data = await send<State>('state');
@@ -70,10 +90,8 @@ export function App() {
       }
       if (data.type === 'protocol') {
         setSettingsOpen(false);
-        if (data.route === 'accounts') setTab('accounts');
-        else if (data.route === 'proxy') setTab('proxy');
-        else if (data.route === 'sandbox') setTab('sandbox');
-        else setTab('overview');
+        setSubRoute(null);
+        setTab(PROTOCOL_TABS[data.route] ?? 'overview');
       }
     });
     void run('state', refresh);
@@ -132,6 +150,67 @@ export function App() {
     return () => clearTimeout(timer);
   }, [toast]);
 
+  function openSubRoute(next: Exclude<SubRoute, null>) {
+    if (busy) return;
+    triggerRef.current = document.activeElement as HTMLElement;
+    setSubRoute(next);
+  }
+
+  function goBack() {
+    if (busy) return;
+    if (settingsOpen) setSettingsOpen(false);
+    else if (subRoute) setSubRoute(null);
+  }
+
+  const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  keyHandlerRef.current = (e: KeyboardEvent) => {
+    if (e.isComposing || e.defaultPrevented) return;
+    if ((settingsOpen || subRoute) && (e.key === 'Escape' || (e.altKey && e.key === 'ArrowLeft'))) {
+      e.preventDefault();
+      goBack();
+      return;
+    }
+    if (e.key === 'F5' && !subRoute) {
+      e.preventDefault();
+      void run('refresh', refresh);
+    }
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => keyHandlerRef.current(e);
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const activePageKey = settingsOpen ? 'settings' : subRoute ? `sub:${subRoute.kind}` : 'main';
+  const activeDepth = settingsOpen || subRoute ? 1 : 0;
+
+  useLayoutEffect(() => {
+    if (previousPageKey.current === activePageKey) return;
+    const fromKey = previousPageKey.current;
+    const fromDepth = previousDepth.current;
+    previousPageKey.current = activePageKey;
+    previousDepth.current = activeDepth;
+
+    const page = routeRef.current?.querySelector<HTMLElement>('[data-page]');
+    if (page && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      const forward = activeDepth >= fromDepth;
+      page.animate(
+        [
+          { opacity: 0.25, transform: `translateX(${forward ? 10 : -8}px)` },
+          { opacity: 1, transform: 'none' }
+        ],
+        { duration: 180, easing: 'cubic-bezier(.22, 1, .36, 1)' }
+      );
+    }
+
+    const focusTarget =
+      (fromKey === 'settings' ? document.getElementById('app-settings') : null) ??
+      (activeDepth === 0 && triggerRef.current?.isConnected ? triggerRef.current : null) ??
+      page?.querySelector<HTMLElement>('[data-back]');
+    focusTarget?.focus({ preventScroll: true });
+  }, [activePageKey, activeDepth]);
+
   async function saveProxyConfig(next: SnowHaloProxyConfig) {
     await run('save-proxy-config', async () => {
       const res = await send<{ config: SnowHaloProxyConfig; sandbox: SandboxStatus }>('save-proxy-config', { payload: next });
@@ -148,14 +227,6 @@ export function App() {
     });
   }
 
-  async function applyUnrestrictedPreset(enabled: boolean) {
-    await run('apply-unrestricted-sandbox', async () => {
-      const res = await send<{ config: SnowHaloProxyConfig; sandbox: SandboxStatus }>('apply-unrestricted-sandbox', { enabled });
-      setState((prev) => prev && { ...prev, proxyConfig: res.config, sandbox: res.sandbox });
-      setToast({ message: enabled ? '已开启无限制代码沙盒' : '已恢复默认沙盒' });
-    });
-  }
-
   async function changeAppearance(appearance: Appearance) {
     try {
       await execute('appearance', async () => {
@@ -164,7 +235,7 @@ export function App() {
       });
     } catch (err) {
       windowAction('window-end-preview');
-      report((err as Error).message);
+      setToast({ message: (err as Error).message, error: true });
     }
   }
 
@@ -174,6 +245,35 @@ export function App() {
       setState((prev) => prev && { ...prev, ...next });
     });
   }
+
+  const refreshLogs = async () => {
+    const res = await send<string[]>('read-logs');
+    setLogs(res);
+  };
+
+  const clearLogs = async () => {
+    await run('clear-logs', async () => {
+      setLogs(await send<string[]>('clear-logs'));
+      setToast({ message: '已清空代理日志。' });
+    });
+  };
+
+  const probeProxy = async () => {
+    if (!state) return;
+    await run('probe-proxy', async () => {
+      const res = await send<ProxyProbeResult>('probe-proxy', { proxy: state.proxyConfig.proxy });
+      setProxyProbe(res);
+      setToast({ message: res.message, error: !res.ok });
+    });
+  };
+
+  const probeGoogle = async () => {
+    await run('probe-google', async () => {
+      const res = await send<GoogleAvailabilityResult>('probe-google');
+      setDiag(res);
+      setToast({ message: `连通性诊断完成：${res.antigravity.detail}` });
+    });
+  };
 
   const notice = loadError || state?.client.error || state?.running.error;
 
@@ -196,17 +296,20 @@ export function App() {
       <TitleBar
         settingsOpen={settingsOpen}
         disabled={!state || !!busy}
-        settings={() => setSettingsOpen((open) => !open)}
+        settings={() => {
+          if (!settingsOpen) triggerRef.current = document.activeElement as HTMLElement;
+          setSettingsOpen((open) => !open);
+        }}
       />
 
-      {!settingsOpen && notice && (
+      {!settingsOpen && !subRoute && notice && (
         <div className="notice" role="alert">
           <span>{notice}</span>
           <ActionButton size="small" onClick={() => void run('refresh', refresh)}>重新检查</ActionButton>
         </div>
       )}
 
-      <main className="page-route">
+      <main className="page-route" ref={routeRef}>
         {!state && !loadError && (
           <section className="loading" role="status">
             <span className="spinner" />
@@ -214,194 +317,198 @@ export function App() {
           </section>
         )}
 
-        {state && !settingsOpen && (
-          <div className="nav-shell">
+        {state && !settingsOpen && !subRoute && (
+          <div className="nav-shell" data-page>
             <nav className="nav-tabs" role="tablist">
-              {(
-                [
-                  ['overview', '概览'],
-                  ['accounts', '账号'],
-                  ['proxy', '代理'],
-                  ['sandbox', '沙盒与浮窗']
-                ] as const
-              ).map(([id, title]) => (
-                <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)}>
-                  {title}
-                </button>
-              ))}
+              <div className="nav-tabs-inner">
+                {(
+                  [
+                    ['overview', '概览'],
+                    ['accounts', '账号'],
+                    ['proxy', '代理'],
+                    ['logs', '日志']
+                  ] as const
+                ).map(([id, title]) => (
+                  <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)}>
+                    {title}
+                  </button>
+                ))}
+              </div>
             </nav>
 
-            <div className="tab-scroll">
+            <div className={`tab-scroll ${tab === 'logs' ? 'is-logs' : ''}`}>
               {tab === 'overview' && (
-                <OverviewPage
-                  state={state}
-                  busy={busy}
-                  diag={diag}
-                  onLaunch={() =>
-                    void run('launch', async () => {
-                      const msg = await send<string>('launch-antigravity');
-                      setToast({ message: msg });
-                    })
-                  }
-                  onRestart={() =>
-                    void run('restart', async () => {
-                      const msg = await send<string>('restart-antigravity');
-                      setToast({ message: msg });
-                    })
-                  }
-                  onStop={() =>
-                    void run('stop', async () => {
-                      const msg = await send<string>('stop-antigravity');
-                      setToast({ message: msg });
-                    })
-                  }
-                  onProbeGoogle={() =>
-                    void run('probe-google', async () => {
-                      const res = await send<GoogleAvailabilityResult>('probe-google');
-                      setDiag(res);
-                      setToast({ message: `连通性诊断完成：${res.antigravity.detail}` });
-                    })
-                  }
-                  onNavigateTab={setTab}
-                  onToggleProxy={(enabled) =>
-                    void saveProxyConfig({ ...state.proxyConfig, proxy: { ...state.proxyConfig.proxy, enabled } })
-                  }
-                  onToggleUnrestrictedSandbox={(enabled) => void applyUnrestrictedPreset(enabled)}
-                  onToggleOverlay={(enabled) =>
-                    void saveProxyConfig({ ...state.proxyConfig, overlay: { ...state.proxyConfig.overlay, enabled } })
-                  }
-                />
+                <section key="overview" role="tabpanel" className="tab-panel">
+                  <OverviewPage
+                    state={state}
+                    busy={busy}
+                    diag={diag}
+                    onLaunch={() =>
+                      void run('launch', async () => {
+                        const msg = await send<string>('launch-antigravity');
+                        setToast({ message: msg });
+                      })
+                    }
+                    onRestart={() =>
+                      void run('restart', async () => {
+                        const msg = await send<string>('restart-antigravity');
+                        setToast({ message: msg });
+                      })
+                    }
+                    onStop={() =>
+                      void run('stop', async () => {
+                        const msg = await send<string>('stop-antigravity');
+                        setToast({ message: msg });
+                      })
+                    }
+                    onProbeGoogle={() => void probeGoogle()}
+                    onNavigateTab={setTab}
+                    onOpenSandbox={() => openSubRoute({ kind: 'sandbox' })}
+                    onSaveProxyConfig={saveProxyConfig}
+                    onSaveCodeSandbox={saveCodeSandbox}
+                  />
+                </section>
               )}
 
               {tab === 'accounts' && (
-                <AccountsPage
-                  state={state}
-                  busy={busy}
-                  onCapture={async (label) => {
-                    await run('capture-account', async () => {
-                      const res = await send<{ accounts: State['accounts']; live: State['liveAccount'] }>('capture-account', { label });
-                      setState((p) => p && { ...p, accounts: res.accounts, liveAccount: res.live });
-                      setToast({ message: '已捕获并加密保存当前登录账号。' });
-                    });
-                  }}
-                  onImport={async (json, label) => {
-                    await run('import-account', async () => {
-                      const res = await send<{ accounts: State['accounts']; live: State['liveAccount'] }>('import-account', { json, label });
-                      setState((p) => p && { ...p, accounts: res.accounts, liveAccount: res.live });
-                      setToast({ message: '已导入账号凭据。' });
-                    });
-                  }}
-                  onExport={(id) => run('export-account', async () => (await send<{ json: string }>('export-account', { id })).json)}
-                  onRename={async (id, label) => {
-                    await run('rename-account', async () => {
-                      const res = await send<{ accounts: State['accounts'] }>('rename-account', { id, label });
-                      setState((p) => p && { ...p, accounts: res.accounts });
-                    });
-                  }}
-                  onDelete={async (id) => {
-                    await run('delete-account', async () => {
-                      const res = await send<{ accounts: State['accounts'] }>('delete-account', { id });
-                      setState((p) => p && { ...p, accounts: res.accounts });
-                      setToast({ message: '已移除该账号记录。' });
-                    });
-                  }}
-                  onSwitch={async (id, restart) => {
-                    await run('switch-account', async () => {
-                      const res = await send<{ email: string; accounts: State['accounts']; live: State['liveAccount'] }>('switch-account', { id, restart });
-                      setState((p) => p && { ...p, accounts: res.accounts, liveAccount: res.live });
-                      setToast({ message: `已切换至账号 ${res.email}` });
-                    });
-                  }}
-                  onProbeQuota={async (id) => {
-                    await run(`quota-${id}`, async () => {
-                      const res = await send<{ accounts: State['accounts'] }>('probe-account-quota', { id });
-                      setState((p) => p && { ...p, accounts: res.accounts });
-                      setToast({ message: '已更新账号订阅与模型配额状态。' });
-                    });
-                  }}
-                />
+                <section key="accounts" role="tabpanel" className="tab-panel">
+                  <AccountsPage
+                    state={state}
+                    busy={busy}
+                    onCapture={async (label) => {
+                      await run('capture-account', async () => {
+                        const res = await send<{ accounts: State['accounts']; live: State['liveAccount'] }>('capture-account', { label });
+                        setState((p) => p && { ...p, accounts: res.accounts, liveAccount: res.live });
+                        setToast({ message: '已捕获并保存当前登录账号。' });
+                      });
+                    }}
+                    onOpenImport={() => openSubRoute({ kind: 'account-import' })}
+                    onOpenExport={(acc) => {
+                      void run('export-account', async () => {
+                        const res = await send<{ json: string }>('export-account', { id: acc.id });
+                        openSubRoute({ kind: 'account-export', email: acc.email, json: res.json });
+                      });
+                    }}
+                    onOpenRename={(acc) => openSubRoute({ kind: 'account-rename', account: acc })}
+                    onDelete={async (id) => {
+                      await run('delete-account', async () => {
+                        const res = await send<{ accounts: State['accounts'] }>('delete-account', { id });
+                        setState((p) => p && { ...p, accounts: res.accounts });
+                        setToast({ message: '已移除该账号记录。' });
+                      });
+                    }}
+                    onSwitch={async (id, restart) => {
+                      await run('switch-account', async () => {
+                        const res = await send<{ email: string; accounts: State['accounts']; live: State['liveAccount'] }>('switch-account', { id, restart });
+                        setState((p) => p && { ...p, accounts: res.accounts, liveAccount: res.live });
+                        setToast({ message: `已切换至账号 ${res.email}` });
+                      });
+                    }}
+                    onProbeQuota={async (id) => {
+                      await run(`quota-${id}`, async () => {
+                        const res = await send<{ accounts: State['accounts'] }>('probe-account-quota', { id });
+                        setState((p) => p && { ...p, accounts: res.accounts });
+                        setToast({ message: '已更新账号订阅与模型配额状态。' });
+                      });
+                    }}
+                  />
+                </section>
               )}
 
               {tab === 'proxy' && (
-                <ProxyPage
-                  state={state}
-                  busy={busy}
-                  diag={diag}
-                  proxyProbe={proxyProbe}
-                  logs={logs}
-                  onSaveConfig={saveProxyConfig}
-                  onImportLegacy={async () => {
-                    await run('import-legacy-proxy', async () => {
-                      const res = await send<{ config: SnowHaloProxyConfig; sandbox: SandboxStatus }>('import-legacy-proxy');
-                      setState((p) => p && { ...p, proxyConfig: res.config, sandbox: res.sandbox });
-                      setToast({ message: '已从旧版 antigravity-proxy config.json 导入配置。' });
-                    });
-                  }}
-                  onDetectSystemProxy={() =>
-                    run('detect-system-proxy', () => send<{ type: 'socks5' | 'http'; host: string; port: number }>('detect-system-proxy'))
-                  }
-                  onProbeProxy={async (proxy) => {
-                    await run('probe-proxy', async () => {
-                      const res = await send<ProxyProbeResult>('probe-proxy', { proxy });
-                      setProxyProbe(res);
-                      setToast({ message: res.message, error: !res.ok });
-                    });
-                  }}
-                  onProbeGoogle={async () => {
-                    await run('probe-google', async () => {
-                      const res = await send<GoogleAvailabilityResult>('probe-google');
-                      setDiag(res);
-                    });
-                  }}
-                  onRefreshLogs={async () => {
-                    const res = await send<string[]>('read-logs');
-                    setLogs(res);
-                  }}
-                  onClearLogs={async () => {
-                    await run('clear-logs', async () => {
-                      setLogs(await send<string[]>('clear-logs'));
-                      setToast({ message: '已清空代理日志。' });
-                    });
-                  }}
-                />
+                <section key="proxy" role="tabpanel" className="tab-panel">
+                  <ProxyPage
+                    state={state}
+                    busy={busy}
+                    diag={diag}
+                    proxyProbe={proxyProbe}
+                    onSaveConfig={saveProxyConfig}
+                    onOpenSub={(kind) => openSubRoute({ kind })}
+                    onOpenLogs={() => setTab('logs')}
+                    onProbeProxy={probeProxy}
+                    onProbeGoogle={probeGoogle}
+                  />
+                </section>
               )}
 
-              {tab === 'sandbox' && (
-                <SandboxOverlayPage
-                  state={state}
-                  busy={busy}
-                  onSaveProxyConfig={saveProxyConfig}
-                  onSaveCodeSandbox={saveCodeSandbox}
-                  onApplyUnrestrictedPreset={applyUnrestrictedPreset}
-                  onCreateShortcut={async () => {
-                    await run('create-desktop-shortcut', async () => {
-                      const sb = await send<SandboxStatus>('create-desktop-shortcut');
-                      setState((p) => p && { ...p, sandbox: sb });
-                      setToast({ message: '已创建桌面快捷方式：Antigravity (SnowHalo)' });
-                    });
-                  }}
-                  onRemoveShortcut={async () => {
-                    await run('remove-desktop-shortcut', async () => {
-                      const sb = await send<SandboxStatus>('remove-desktop-shortcut');
-                      setState((p) => p && { ...p, sandbox: sb });
-                      setToast({ message: '已移除桌面快捷方式。' });
-                    });
-                  }}
-                  onCreateAgyHelper={async () => {
-                    await run('create-agy-helper', async () => {
-                      const sb = await send<SandboxStatus>('create-agy-helper');
-                      setState((p) => p && { ...p, sandbox: sb });
-                      setToast({ message: '已生成 agy-unrestricted.cmd 无限制脚本。' });
-                    });
-                  }}
-                />
+              {tab === 'logs' && (
+                <section key="logs" role="tabpanel" className="tab-panel is-full">
+                  <LogsPage
+                    logs={logs}
+                    busy={busy}
+                    onRefresh={refreshLogs}
+                    onClear={clearLogs}
+                  />
+                </section>
               )}
             </div>
           </div>
         )}
 
+        {state && !settingsOpen && subRoute?.kind === 'sandbox' && (
+          <SandboxConfigPage
+            sandbox={state.sandbox}
+            proxyConfig={state.proxyConfig}
+            busy={busy}
+            onBack={goBack}
+            onSaveCodeSandbox={saveCodeSandbox}
+            onSaveProxyConfig={saveProxyConfig}
+          />
+        )}
+
+        {state && !settingsOpen && (subRoute?.kind === 'proxy-server' || subRoute?.kind === 'proxy-routing' || subRoute?.kind === 'proxy-injection') && (
+          <ProxyConfigSubPage
+            kind={subRoute.kind}
+            config={state.proxyConfig}
+            busy={busy}
+            onBack={goBack}
+            onSave={saveProxyConfig}
+            onDetectSystemProxy={() =>
+              run('detect-system-proxy', () => send<{ type: 'socks5' | 'http'; host: string; port: number }>('detect-system-proxy'))
+            }
+          />
+        )}
+
+        {state && !settingsOpen && subRoute?.kind === 'account-import' && (
+          <ImportAccountSubPage
+            busy={busy}
+            onBack={goBack}
+            onSubmit={async (json, label) => {
+              await run('import-account', async () => {
+                const res = await send<{ accounts: State['accounts']; live: State['liveAccount'] }>('import-account', { json, label });
+                setState((p) => p && { ...p, accounts: res.accounts, liveAccount: res.live });
+                setToast({ message: '已导入账号凭据。' });
+              });
+            }}
+          />
+        )}
+
+        {state && !settingsOpen && subRoute?.kind === 'account-export' && (
+          <ExportAccountSubPage
+            email={subRoute.email}
+            json={subRoute.json}
+            onBack={goBack}
+          />
+        )}
+
+        {state && !settingsOpen && subRoute?.kind === 'account-rename' && (
+          <RenameAccountSubPage
+            email={subRoute.account.email}
+            initialLabel={subRoute.account.label}
+            busy={busy}
+            onBack={goBack}
+            onSubmit={async (label) => {
+              await run('rename-account', async () => {
+                const res = await send<{ accounts: State['accounts'] }>('rename-account', { id: subRoute.account.id, label });
+                setState((p) => p && { ...p, accounts: res.accounts });
+                setToast({ message: '已更新备注。' });
+              });
+            }}
+          />
+        )}
+
         {state && settingsOpen && (
-          <div className="preferences-scroll">
+          <div className="preferences-scroll" data-page>
             <PreferencesPage
               app={state.app}
               preferences={state.preferences}
@@ -409,7 +516,7 @@ export function App() {
               client={state.client}
               available={state.backdropAvailable}
               busy={busy}
-              back={() => setSettingsOpen(false)}
+              back={goBack}
               changeClient={(action) =>
                 void run('client-path', async () => {
                   if (await send<boolean>(action)) await refresh();
@@ -435,7 +542,7 @@ export function App() {
               <p>是否在登录 Windows 时自动启动 SnowHalo？</p>
               <div className="modal-actions">
                 <ActionButton disabled={!!busy} onClick={() => void changeAutoStart(false, true)}>暂不</ActionButton>
-                <ActionButton variant="solid" disabled={!!busy} onClick={() => void changeAutoStart(true, true)}>开启</ActionButton>
+                <ActionButton variant="primary" disabled={!!busy} onClick={() => void changeAutoStart(true, true)}>开启</ActionButton>
               </div>
             </div>
           </div>

@@ -59,10 +59,6 @@ DWORD LaunchClient(const LaunchOptions& options, DWORD& pid) {
 
     environment[L"SNOWHALO_DATA_DIR"] = options.dataDir;
     environment[L"SNOWHALO_CONFIG_PATH"] = options.configPath;
-    environment[L"SNOWHALO_SANDBOX_UNRESTRICTED"] = options.unrestrictedSandbox ? L"1" : L"0";
-    environment[L"SNOWHALO_OVERLAY_ENABLED"] = options.overlayEnabled ? L"1" : L"0";
-    environment[L"SNOWHALO_OVERLAY_POSITION"] = options.overlayPosition;
-    environment[L"SNOWHALO_ACCOUNT_EMAIL"] = options.accountEmail;
 
     std::vector<wchar_t> block;
     for (const auto& [name, value] : environment) {
@@ -76,9 +72,6 @@ DWORD LaunchClient(const LaunchOptions& options, DWORD& pid) {
     std::wstring command = Quote(options.executable);
     if (options.unrestrictedSandbox) {
         command += L" --no-sandbox --disable-features=NetworkServiceSandbox";
-    }
-    if (!options.extraArgs.empty()) {
-        command += L" " + options.extraArgs;
     }
 
     STARTUPINFOW si{sizeof(si)};

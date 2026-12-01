@@ -1,10 +1,9 @@
-import type { GoogleAvailabilityResult, ProxyEndpointSettings, ProxyProbeResult } from '../../model';
+import type { GoogleAvailabilityResult, ProxyProbeResult } from '../../model';
 import { ActionButton } from '../common/ActionButton';
 import { SectionBlock } from '../common/SectionBlock';
 import { StatusPill } from '../common/StatusPill';
 
 interface Props {
-  proxy: ProxyEndpointSettings;
   busy: string | null;
   proxyProbe: ProxyProbeResult | null;
   diag: GoogleAvailabilityResult | null;
@@ -12,8 +11,7 @@ interface Props {
   onProbeGoogle(): void;
 }
 
-export function ProxyDiagnosticsPanel({ proxy, busy, proxyProbe, diag, onProbeProxy, onProbeGoogle }: Props) {
-  void proxy;
+export function ProxyDiagnosticsPanel({ busy, proxyProbe, diag, onProbeProxy, onProbeGoogle }: Props) {
   return (
     <SectionBlock title="连通性诊断">
       <div className="field-row">

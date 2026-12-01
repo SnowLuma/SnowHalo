@@ -2,7 +2,7 @@
 #include "HookEngine.h"
 #include "ProcessHook.h"
 #include "ProxyHook.h"
-#include "InAppOverlay.h"
+#include "WebContentsHook.h"
 #include "../Common/ProxyConfig.h"
 #include "../Common/ProxyLogger.h"
 
@@ -19,7 +19,6 @@ HWND g_sink = nullptr;
 HWND g_mainWindow = nullptr;
 HWINEVENTHOOK g_objectHook = nullptr;
 SnowHalo::ProxyConfig g_config;
-SnowHalo::InAppOverlay g_overlay;
 
 bool OwnedBySelf(HWND hwnd) {
     DWORD owner{};
@@ -43,11 +42,12 @@ void Discover() {
     Search found;
     EnumWindows(FindWindows, reinterpret_cast<LPARAM>(&found));
     if (g_mainWindow != found.main) {
-        g_overlay.Reset();
+        SnowHalo::WebContentsHook::Reset();
         g_mainWindow = found.main;
     }
     if (g_mainWindow) {
-        g_overlay.Apply(g_mainWindow, g_config);
+        SnowHalo::WebContentsHook::SetMarkdownMenuEnabled(g_config.markdownContextMenu);
+        SnowHalo::WebContentsHook::Install(g_mainWindow);
     }
 }
 
@@ -62,25 +62,25 @@ void CALLBACK OnWindow(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG object, LONG 
     }
     if (event == EVENT_OBJECT_DESTROY) {
         g_mainWindow = nullptr;
-        g_overlay.Reset();
+        SnowHalo::WebContentsHook::Reset();
     } else if (event == EVENT_OBJECT_SHOW) {
         Discover();
     }
 }
 
-void ReloadAndBroadcast() {
+void ReloadConfig() {
     g_config = SnowHalo::LoadProxyConfig();
     SnowHalo::ProxyLogger::SetLevel(g_config.logLevel);
     SnowHalo::ProcessHook::UpdateConfig(g_config);
     SnowHalo::ProxyHook::UpdateConfig(g_config);
-    Discover();
+    SnowHalo::WebContentsHook::SetMarkdownMenuEnabled(g_config.markdownContextMenu);
 }
 
 LRESULT CALLBACK SinkProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_COPYDATA) {
         auto copy = reinterpret_cast<const COPYDATASTRUCT*>(lp);
         if (copy && copy->dwData == SnowHaloUpdateTag) {
-            ReloadAndBroadcast();
+            ReloadConfig();
             return TRUE;
         }
     }
@@ -89,7 +89,7 @@ LRESULT CALLBACK SinkProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 void Cleanup() {
     if (g_objectHook) UnhookWinEvent(g_objectHook);
-    g_overlay.Reset();
+    SnowHalo::WebContentsHook::Reset();
     if (g_sink) DestroyWindow(g_sink);
     UnregisterClassW(SinkClass, g_selfModule);
 }

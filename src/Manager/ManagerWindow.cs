@@ -26,11 +26,12 @@ internal sealed partial class ManagerWindow : Form
         _dataDirectory = Path.Combine(localDataDirectory, Program.AppName);
         var proxyStore = new ProxyConfigStore(_dataDirectory);
         var accounts = new AccountManager(_dataDirectory);
-        var sandbox = new SandboxManager(_dataDirectory);
+        var sandbox = new SandboxManager();
         _runtime = new DesktopRuntime(this, () => _actions?.Preferences.AntigravityExecutable);
         _runtime.StartObserving();
         _actions = new ManagerActions(_dataDirectory, proxyStore, accounts, sandbox, _runtime, this,
-            () => _backdrop.Attached, ApplyAppearance);
+            () => _backdrop.Attached, ApplyAppearance,
+            new Progress<int>(percent => Reply(new { type = "update-progress", percent })));
         _runtime.Changed += status => Reply(new { type = "running", running = status });
 
         Text = Program.AppName;

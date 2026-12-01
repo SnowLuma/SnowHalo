@@ -18,9 +18,12 @@ internal sealed class ManagerActions(
     DesktopRuntime runtime,
     Form owner,
     Func<bool> backdropAttached,
-    Action applyAppearance)
+    Action applyAppearance,
+    IProgress<int> updateProgress)
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private readonly AppUpdates _updates = new();
+    private CancellationTokenSource? _oauthCts;
     private string PreferencesPath => Path.Combine(dataDirectory, "preferences.json");
 
     public Preferences Preferences { get; private set; } = ReadPreferences(Path.Combine(dataDirectory, "preferences.json"));
@@ -33,6 +36,23 @@ internal sealed class ManagerActions(
             case "state":
                 Preferences = await Task.Run(() => ReadPreferences(PreferencesPath));
                 return await StateAsync();
+            case "check-update":
+                return await _updates.CheckAsync();
+            case "download-update":
+                var download = await _updates.DownloadAsync(Path.Combine(dataDirectory, "Updates"), updateProgress);
+                Process.Start(new ProcessStartInfo(download) { UseShellExecute = true })?.Dispose();
+                return download;
+            case "oauth-login":
+                _oauthCts?.Cancel();
+                _oauthCts?.Dispose();
+                _oauthCts = new CancellationTokenSource();
+                var logged = await accountManager.OAuthLoginAsync(proxyStore.Read().Proxy, _oauthCts.Token);
+                return new { account = logged, accounts = accountManager.ListAccounts(), live = accountManager.ReadLiveAccount() };
+            case "cancel-oauth-login":
+                _oauthCts?.Cancel();
+                return true;
+            case "refresh-contexts":
+                return SandboxManager.ListRecentContexts();
             case "launch-antigravity":
                 proxyStore.SaveLaunchConfig(Preferences.AntigravityExecutable);
                 return await runtime.StartAsync(proxyStore.ProxyConfigPath);
@@ -46,11 +66,7 @@ internal sealed class ManagerActions(
             case "save-proxy-config":
                 var nextCfg = Read<SnowHaloProxyConfig>(request);
                 var savedCfg = proxyStore.Save(nextCfg);
-                return new { config = savedCfg, sandbox = sandboxManager.GetStatus(savedCfg) };
-            case "import-legacy-proxy":
-                var imported = proxyStore.TryImportAntigravityProxyConfig(Preferences.AntigravityExecutable)
-                    ?? throw new UserError("未在 Antigravity 安装目录找到 config.json。");
-                return new { config = imported, sandbox = sandboxManager.GetStatus(imported) };
+                return new { config = savedCfg, sandbox = sandboxManager.GetStatus() };
             case "detect-system-proxy":
                 var sys = ProxyConfigStore.TryDetectSystemProxy()
                     ?? throw new UserError("当前 Windows 未启用系统代理。");
@@ -62,7 +78,8 @@ internal sealed class ManagerActions(
                 return await ProxyDiagnostics.TestProxyAsync(probeCfg);
             case "probe-google":
                 var cfgForCheck = proxyStore.Read();
-                return await ProxyDiagnostics.CheckGoogleAvailabilityAsync(cfgForCheck.Proxy);
+                var token = await accountManager.ResolveFreshAccessTokenAsync(cfgForCheck.Proxy);
+                return await ProxyDiagnostics.CheckGoogleAvailabilityAsync(cfgForCheck.Proxy, token);
             case "read-logs":
                 return ProxyDiagnostics.ReadLogTail(dataDirectory);
             case "clear-logs":
@@ -73,7 +90,6 @@ internal sealed class ManagerActions(
             case "capture-account":
                 var capLabel = TryGetStr(request, "label");
                 var captured = accountManager.CaptureCurrentAccount(capLabel);
-                proxyStore.UpdateOverlayEmail(captured.Email);
                 return new { captured, accounts = accountManager.ListAccounts(), live = accountManager.ReadLiveAccount() };
             case "import-account":
                 var rawJson = TryGetStr(request, "json") ?? "";
@@ -92,7 +108,7 @@ internal sealed class ManagerActions(
             case "switch-account":
                 var swId = ReadGuid(request, "id");
                 var restart = request.TryGetProperty("restart", out var rs) && rs.ValueKind == JsonValueKind.True;
-                var email = accountManager.SwitchAccount(swId, proxyStore);
+                var email = accountManager.SwitchAccount(swId);
                 if (restart && runtime.Status.Running)
                 {
                     proxyStore.SaveLaunchConfig(Preferences.AntigravityExecutable);
@@ -104,7 +120,7 @@ internal sealed class ManagerActions(
                 var quota = await accountManager.ProbeQuotaAsync(qId, proxyStore.Read().Proxy);
                 return new { quota, accounts = accountManager.ListAccounts() };
 
-            // Sandbox & Shortcuts
+            // Sandbox & Explorer
             case "save-code-sandbox":
                 var csReq = Read<CodeSandboxSettings>(request);
                 var nextUnrestricted = csReq.PermissionPreset == "SNOWHALO_UNRESTRICTED";
@@ -120,24 +136,10 @@ internal sealed class ManagerActions(
                     : csReq;
                 sandboxManager.SaveCodeSandboxSettings(normalizedCs);
                 var cfgAfterCs = proxyStore.Save(proxyStore.Read() with { UnrestrictedSandbox = nextUnrestricted });
-                return new { config = cfgAfterCs, sandbox = sandboxManager.GetStatus(cfgAfterCs) };
-            case "apply-unrestricted-sandbox":
-                var enableUnrestricted = request.TryGetProperty("enabled", out var eu) && eu.ValueKind == JsonValueKind.True;
-                sandboxManager.ApplyUnrestrictedPreset(enableUnrestricted);
-                var updatedProxy = proxyStore.Save(proxyStore.Read() with { UnrestrictedSandbox = enableUnrestricted });
-                return new { config = updatedProxy, sandbox = sandboxManager.GetStatus(updatedProxy) };
+                return new { config = cfgAfterCs, sandbox = sandboxManager.GetStatus() };
             case "open-in-explorer":
                 OpenInExplorer(TryGetStr(request, "path"));
                 return true;
-            case "create-desktop-shortcut":
-                sandboxManager.CreateOrUpdateDesktopShortcut(Preferences.AntigravityExecutable);
-                return sandboxManager.GetStatus(proxyStore.Read());
-            case "remove-desktop-shortcut":
-                sandboxManager.RemoveDesktopShortcut();
-                return sandboxManager.GetStatus(proxyStore.Read());
-            case "create-agy-helper":
-                sandboxManager.EnsureAgyUnrestrictedHelper();
-                return sandboxManager.GetStatus(proxyStore.Read());
             case "open-data-dir":
                 Directory.CreateDirectory(dataDirectory);
                 Process.Start(new ProcessStartInfo(dataDirectory) { UseShellExecute = true })?.Dispose();
@@ -167,24 +169,17 @@ internal sealed class ManagerActions(
     {
         var proxyConfig = await Task.Run(() => proxyStore.Read());
         var live = await Task.Run(() => accountManager.ReadLiveAccount());
-        if (!string.IsNullOrWhiteSpace(live.Email) &&
-            !string.Equals(proxyConfig.Overlay?.AccountEmail, live.Email, StringComparison.Ordinal))
-        {
-            proxyConfig = proxyStore.UpdateOverlayEmail(live.Email);
-        }
         var accounts = await Task.Run(() => accountManager.ListAccounts());
-        var sandbox = await Task.Run(() => sandboxManager.GetStatus(proxyConfig));
-        var legacyPatch = await Task.Run(() => ProxyConfigStore.InspectLegacyPatch(Preferences.AntigravityExecutable));
+        var sandbox = await Task.Run(() => sandboxManager.GetStatus());
         var running = await runtime.RefreshAsync();
         var clientInfo = await Task.Run(() => AntigravityDesktop.InspectRuntime(Preferences.AntigravityExecutable));
 
         return new
         {
-            app = new { version = Application.ProductVersion.Split('+')[0] },
+            app = new { version = AppUpdates.CurrentVersion, installed = AppUpdates.Installed },
             client = new { executable = clientInfo.Executable, error = clientInfo.Error },
             running,
             proxyConfig,
-            legacyPatch,
             liveAccount = live,
             accounts,
             sandbox,

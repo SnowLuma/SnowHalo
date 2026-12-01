@@ -1,25 +1,23 @@
-import { useEffect, useState } from 'react';
 import type { GoogleAvailabilityResult, ProxyProbeResult, SnowHaloProxyConfig, State } from '../model';
 import { ActionButton } from './common/ActionButton';
 import { PageHero } from './common/PageHero';
+import { SectionBlock } from './common/SectionBlock';
 import { StatusPill } from './common/StatusPill';
-import { ProxyConfigForm } from './proxy/ProxyConfigForm';
+import { DrillRow } from './common/SubPage';
+import { SwitchRow } from './common/SwitchRow';
 import { ProxyDiagnosticsPanel } from './proxy/ProxyDiagnosticsPanel';
-import { ProxyLogViewer } from './proxy/ProxyLogViewer';
+import type { ProxySubKind } from './proxy/ProxySubPages';
 
 interface Props {
   state: State;
   busy: string | null;
   diag: GoogleAvailabilityResult | null;
   proxyProbe: ProxyProbeResult | null;
-  logs: string[];
   onSaveConfig(cfg: SnowHaloProxyConfig): Promise<void>;
-  onImportLegacy(): Promise<void>;
-  onDetectSystemProxy(): Promise<{ type: 'socks5' | 'http'; host: string; port: number } | undefined>;
-  onProbeProxy(proxy: SnowHaloProxyConfig['proxy']): Promise<void>;
+  onOpenSub(kind: ProxySubKind): void;
+  onOpenLogs(): void;
+  onProbeProxy(): Promise<void>;
   onProbeGoogle(): Promise<void>;
-  onRefreshLogs(): Promise<void>;
-  onClearLogs(): Promise<void>;
 }
 
 export function ProxyPage({
@@ -27,44 +25,14 @@ export function ProxyPage({
   busy,
   diag,
   proxyProbe,
-  logs,
   onSaveConfig,
-  onImportLegacy,
-  onDetectSystemProxy,
+  onOpenSub,
+  onOpenLogs,
   onProbeProxy,
-  onProbeGoogle,
-  onRefreshLogs,
-  onClearLogs
+  onProbeGoogle
 }: Props) {
-  const [draft, setDraft] = useState<SnowHaloProxyConfig>(state.proxyConfig);
-  const [portsText, setPortsText] = useState(state.proxyConfig.proxy_rules.allowed_ports.join(', '));
-  const [targetsText, setTargetsText] = useState(state.proxyConfig.target_processes.join(', '));
-
-  useEffect(() => {
-    setDraft(state.proxyConfig);
-    setPortsText(state.proxyConfig.proxy_rules.allowed_ports.join(', '));
-    setTargetsText(state.proxyConfig.target_processes.join(', '));
-  }, [state.proxyConfig]);
-
-  useEffect(() => {
-    void onRefreshLogs();
-  }, []);
-
-  const commit = async () => {
-    const allowed_ports = portsText
-      .split(/[\s,]+/)
-      .map((s) => Number(s.trim()))
-      .filter((n) => Number.isInteger(n) && n > 0 && n <= 65535);
-    const target_processes = targetsText
-      .split(/[\s,]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    await onSaveConfig({
-      ...draft,
-      target_processes,
-      proxy_rules: { ...draft.proxy_rules, allowed_ports }
-    });
-  };
+  const cfg = state.proxyConfig;
+  const portsText = cfg.proxy_rules.allowed_ports.length > 0 ? cfg.proxy_rules.allowed_ports.join(', ') : '全部';
 
   return (
     <div className="page-wrap">
@@ -72,61 +40,71 @@ export function ProxyPage({
         title="代理"
         meta={
           <StatusPill
-            tone={draft.proxy.enabled ? 'live' : 'idle'}
-            label={draft.proxy.enabled ? `${draft.proxy.type.toUpperCase()} ${draft.proxy.host}:${draft.proxy.port}` : '直连'}
+            tone={cfg.proxy.enabled ? 'live' : 'idle'}
+            label={cfg.proxy.enabled ? `${cfg.proxy.type.toUpperCase()} ${cfg.proxy.host}:${cfg.proxy.port}` : '直连'}
           />
         }
         actions={
           <>
-            {state.legacyPatch.hasLegacyConfig && (
-              <ActionButton disabled={!!busy} onClick={() => void onImportLegacy()}>
-                导入 config.json
-              </ActionButton>
-            )}
             <ActionButton
               disabled={!!busy}
-              onClick={async () => {
-                const sys = await onDetectSystemProxy();
-                if (sys) setDraft({ ...draft, proxy: { ...draft.proxy, enabled: true, ...sys } });
-              }}
+              loading={busy === 'probe-proxy'}
+              onClick={() => void onProbeProxy()}
             >
-              系统代理
+              代理握手
             </ActionButton>
             <ActionButton
-              variant="solid"
+              variant="primary"
               disabled={!!busy}
-              loading={busy === 'save-proxy-config'}
-              onClick={() => void commit()}
+              loading={busy === 'probe-google'}
+              onClick={() => void onProbeGoogle()}
             >
-              保存
+              连通性诊断
             </ActionButton>
           </>
         }
       />
 
-      <ProxyConfigForm
-        draft={draft}
-        portsText={portsText}
-        targetsText={targetsText}
-        onChangeDraft={setDraft}
-        onChangePortsText={setPortsText}
-        onChangeTargetsText={setTargetsText}
-      />
+      <SectionBlock title="代理配置">
+        <SwitchRow
+          label="启用透明代理"
+          checked={cfg.proxy.enabled}
+          disabled={!!busy}
+          onChange={(enabled) => void onSaveConfig({ ...cfg, proxy: { ...cfg.proxy, enabled } })}
+        />
+
+        <DrillRow
+          label="节点与认证"
+          mono
+          summary={`${cfg.proxy.type.toUpperCase()} ${cfg.proxy.host}:${cfg.proxy.port}${cfg.proxy.username ? ' · 已认证' : ''}`}
+          onClick={() => onOpenSub('proxy-server')}
+        />
+
+        <DrillRow
+          label="路由与 DNS"
+          summary={`${cfg.proxy_rules.dns_mode === 'fake_ip' ? cfg.fake_ip.cidr : '直连 DNS'} · IPv6 ${cfg.proxy_rules.ipv6_mode} · 端口 ${portsText}`}
+          onClick={() => onOpenSub('proxy-routing')}
+        />
+
+        <DrillRow
+          label="子进程与日志"
+          summary={`${cfg.child_injection ? (cfg.child_injection_mode === 'all' ? '全部' : `过滤 ${cfg.target_processes.length} 项`) : '关闭'} · ${cfg.log_level.toUpperCase()}`}
+          onClick={() => onOpenSub('proxy-injection')}
+        />
+
+        <DrillRow
+          label="运行日志"
+          summary="查看实时日志"
+          onClick={onOpenLogs}
+        />
+      </SectionBlock>
 
       <ProxyDiagnosticsPanel
-        proxy={draft.proxy}
         busy={busy}
         proxyProbe={proxyProbe}
         diag={diag}
-        onProbeProxy={() => void onProbeProxy(draft.proxy)}
+        onProbeProxy={() => void onProbeProxy()}
         onProbeGoogle={() => void onProbeGoogle()}
-      />
-
-      <ProxyLogViewer
-        logs={logs}
-        busy={busy}
-        onRefresh={() => void onRefreshLogs()}
-        onClear={() => void onClearLogs()}
       />
     </div>
   );

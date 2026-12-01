@@ -67,9 +67,6 @@ LaunchOptions BuildOptions(const fs::path& configOverride) {
     options.dataDir = dataDir;
     options.configPath = proxyConfigPath.wstring();
     options.unrestrictedSandbox = cfg.unrestrictedSandbox;
-    options.overlayEnabled = cfg.overlayEnabled;
-    options.overlayPosition = SnowHalo::Utf8ToWide(cfg.overlayPosition.empty() ? "top-right" : cfg.overlayPosition);
-    options.accountEmail = SnowHalo::Utf8ToWide(cfg.accountEmail);
     return options;
 }
 } // namespace

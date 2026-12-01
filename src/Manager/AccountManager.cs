@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
-using System.Net.Http.Headers;
-using System.Text;
+using System.Net;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -52,7 +51,6 @@ internal sealed class AccountManager(string dataDirectory)
     };
     private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _probeLocks = new();
     private string AccountsPath => Path.Combine(dataDirectory, "accounts.json");
-    private string LegacyVaultPath => Path.Combine(dataDirectory, "accounts.vault.json");
 
     private static string AppStoragePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
@@ -69,33 +67,14 @@ internal sealed class AccountManager(string dataDirectory)
         string? method = null;
         bool hasRefresh = false;
 
-        if (!string.IsNullOrWhiteSpace(raw))
+        if (!string.IsNullOrWhiteSpace(raw) && JsonNode.Parse(raw) is JsonObject credObj)
         {
-            try
-            {
-                using var doc = JsonDocument.Parse(raw);
-                var root = doc.RootElement;
-                email = TryGetStr(root, "id_token_email") ?? TryGetStr(root, "email");
-                method = TryGetStr(root, "auth_method");
-                if (root.TryGetProperty("token", out var tok) && tok.ValueKind == JsonValueKind.Object)
-                    hasRefresh = !string.IsNullOrWhiteSpace(TryGetStr(tok, "refresh_token"));
-                else
-                    hasRefresh = !string.IsNullOrWhiteSpace(TryGetStr(root, "refresh_token"));
-            }
-            catch { }
+            email = GetStr(credObj, "id_token_email") ?? GetStr(credObj, "email");
+            method = GetStr(credObj, "auth_method") ?? GetStr(credObj, "type");
+            hasRefresh = !string.IsNullOrWhiteSpace(OAuthClient.ExtractTokens(credObj).RefreshToken);
         }
 
-        if (string.IsNullOrWhiteSpace(email) && File.Exists(AppStoragePath))
-        {
-            try
-            {
-                using var doc = JsonDocument.Parse(LocalFiles.ReadText(AppStoragePath));
-                if (doc.RootElement.TryGetProperty("agy.onboarding.lastLoginUsername", out var u) && u.ValueKind == JsonValueKind.String)
-                    email = u.GetString();
-            }
-            catch { }
-        }
-
+        email ??= ReadEmailFromAppStorage();
         string? installId = File.Exists(InstallationIdPath) ? LocalFiles.ReadText(InstallationIdPath).Trim() : null;
         return new LiveAccountInfo(!string.IsNullOrWhiteSpace(raw), email, method, hasRefresh, installId);
     }
@@ -106,11 +85,17 @@ internal sealed class AccountManager(string dataDirectory)
         var accounts = ReadAccounts();
         return accounts.Select(a =>
         {
-            bool hasRefresh = HasRefreshToken(a.Credential);
+            bool hasRefresh = !string.IsNullOrWhiteSpace(OAuthClient.ExtractTokens(a.Credential).RefreshToken);
             bool isCurrent = live.SignedIn && !string.IsNullOrWhiteSpace(live.Email) &&
                 string.Equals(live.Email, a.Email, StringComparison.OrdinalIgnoreCase);
             return new AccountSummaryView(a.Id, a.Email, a.Label, a.AuthMethod, isCurrent, hasRefresh, a.UpdatedAt, a.Quota);
         }).OrderByDescending(a => a.IsCurrent).ThenByDescending(a => a.UpdatedAt).ToList();
+    }
+
+    public async Task<AccountSummaryView> OAuthLoginAsync(ProxyEndpointSettings proxy, CancellationToken ct)
+    {
+        var credJson = await OAuthClient.InteractiveLoginAsync(proxy, ct);
+        return SaveFromRawJson(credJson, null);
     }
 
     public AccountSummaryView CaptureCurrentAccount(string? customLabel = null)
@@ -129,31 +114,28 @@ internal sealed class AccountManager(string dataDirectory)
         try { root = JsonNode.Parse(jsonInput) as JsonObject ?? throw new UserError("JSON 根节点必须是对象。"); }
         catch (JsonException) { throw new UserError("JSON 格式无效，请检查后重试。"); }
 
-        string? email = GetStr(root, "id_token_email") ?? GetStr(root, "email");
-        var tokenObj = root["token"] as JsonObject;
-        if (tokenObj is null)
-        {
-            var access = GetStr(root, "access_token");
-            var refresh = GetStr(root, "refresh_token");
-            if (string.IsNullOrWhiteSpace(access) && string.IsNullOrWhiteSpace(refresh))
-                throw new UserError("未在 JSON 中找到 token、access_token 或 refresh_token 字段。");
-            tokenObj = new JsonObject
-            {
-                ["access_token"] = access ?? "",
-                ["refresh_token"] = refresh ?? "",
-                ["token_type"] = GetStr(root, "token_type") ?? "Bearer",
-                ["expiry"] = GetStr(root, "expiry") ?? DateTimeOffset.UtcNow.AddHours(1).ToString("O"),
-                ["scope"] = GetStr(root, "scope") ?? "openid email profile https://www.googleapis.com/auth/cloud-platform"
-            };
-        }
-
+        var email = GetStr(root, "id_token_email") ?? GetStr(root, "email");
         if (string.IsNullOrWhiteSpace(email))
             throw new UserError("导入的凭证缺少邮箱字段（id_token_email 或 email）。");
+
+        var tokens = OAuthClient.ExtractTokens(root);
+        if (string.IsNullOrWhiteSpace(tokens.AccessToken) && string.IsNullOrWhiteSpace(tokens.RefreshToken))
+            throw new UserError("未在 JSON 中找到 token、access_token 或 refresh_token 字段。");
+
+        var tokenObj = root["token"] as JsonObject ?? new JsonObject
+        {
+            ["access_token"] = tokens.AccessToken ?? "",
+            ["refresh_token"] = tokens.RefreshToken ?? "",
+            ["token_type"] = GetStr(root, "token_type") ?? "Bearer",
+            ["expiry"] = (tokens.Expiry ?? DateTimeOffset.UtcNow.AddHours(1)).ToString("O"),
+            ["client_id"] = tokens.ClientId,
+            ["client_secret"] = tokens.ClientSecret
+        };
 
         var normalized = new JsonObject
         {
             ["token"] = tokenObj.DeepClone(),
-            ["auth_method"] = GetStr(root, "auth_method") ?? "oauth",
+            ["auth_method"] = GetStr(root, "auth_method") ?? GetStr(root, "type") ?? "oauth",
             ["id_token_email"] = email,
             ["writer_id"] = GetStr(root, "writer_id") ?? Guid.NewGuid().ToString("D")
         };
@@ -162,8 +144,8 @@ internal sealed class AccountManager(string dataDirectory)
 
     public string ExportAccount(Guid accountId)
     {
-        var accounts = ReadAccounts();
-        var entry = accounts.Find(a => a.Id == accountId) ?? throw new UserError("找不到指定的账号记录。");
+        var entry = ReadAccounts().Find(a => a.Id == accountId)
+            ?? throw new UserError("找不到指定的账号记录。");
         return entry.Credential.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
     }
 
@@ -185,16 +167,39 @@ internal sealed class AccountManager(string dataDirectory)
         WriteAccounts(accounts);
     }
 
-    public string SwitchAccount(Guid accountId, ProxyConfigStore proxyStore)
+    public string SwitchAccount(Guid accountId)
     {
-        var accounts = ReadAccounts();
-        var entry = accounts.Find(a => a.Id == accountId) ?? throw new UserError("找不到指定的账号记录。");
-        var plain = entry.Credential.ToJsonString();
-
-        CredentialVault.WriteGenericCredential(CredentialVault.AntigravityTarget, "antigravity", plain);
+        var entry = ReadAccounts().Find(a => a.Id == accountId)
+            ?? throw new UserError("找不到指定的账号记录。");
+        CredentialVault.WriteGenericCredential(CredentialVault.AntigravityTarget, "antigravity", entry.Credential.ToJsonString());
         UpdateAppStorageEmail(entry.Email);
-        proxyStore.UpdateOverlayEmail(entry.Email);
         return entry.Email;
+    }
+
+    public async Task<string?> ResolveFreshAccessTokenAsync(ProxyEndpointSettings proxy)
+    {
+        var liveRaw = CredentialVault.ReadGenericCredential();
+        if (!string.IsNullOrWhiteSpace(liveRaw) && JsonNode.Parse(liveRaw) is JsonObject liveObj)
+        {
+            var tok = await EnsureLiveTokenAsync(liveObj, proxy);
+            if (!string.IsNullOrWhiteSpace(tok)) return tok;
+        }
+
+        var accounts = ReadAccounts();
+        if (accounts.Count == 0) return null;
+
+        int idx = 0;
+        var entry = accounts[idx];
+        var pair = OAuthClient.ExtractTokens(entry.Credential);
+        if (!OAuthClient.NeedsRefresh(pair) && !string.IsNullOrWhiteSpace(pair.AccessToken))
+            return pair.AccessToken;
+
+        var refreshed = await OAuthClient.TryRefreshAsync(entry.Credential, proxy);
+        if (!refreshed.Ok) return pair.AccessToken;
+
+        accounts[idx] = entry with { UpdatedAt = DateTimeOffset.UtcNow };
+        WriteAccounts(accounts);
+        return refreshed.AccessToken;
     }
 
     public async Task<AccountQuotaSnapshot> ProbeQuotaAsync(Guid accountId, ProxyEndpointSettings proxy)
@@ -206,84 +211,37 @@ internal sealed class AccountManager(string dataDirectory)
             var accounts = ReadAccounts();
             int idx = accounts.FindIndex(a => a.Id == accountId);
             if (idx < 0) throw new UserError("找不到指定的账号记录。");
+
             var entry = accounts[idx];
-            var root = entry.Credential;
-            var tokenObj = root["token"] as JsonObject;
-            var accessToken = GetStr(tokenObj, "access_token") ?? GetStr(root, "access_token");
-            if (string.IsNullOrWhiteSpace(accessToken))
-                throw new UserError("该账号缺少 access_token，请在 Antigravity 中登录后重新捕获。");
+            var token = await EnsureStoredTokenAsync(entry, accounts, idx, proxy, forceRefresh: false);
 
-            using var client = ProxyDiagnostics.CreateHttpClient(proxy, 10000);
-            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+            using var client = ProxyDiagnostics.CreateHttpClient(proxy, 10000, OAuthClient.AntigravityUserAgent);
+            var (lcaStatus, lcaBody) = await OAuthClient.PostCloudCodeAsync(
+                client, "/v1internal:loadCodeAssist", "{\"metadata\":{\"ideType\":\"ANTIGRAVITY\"}}", token);
 
-            using var lcaReq = new HttpRequestMessage(HttpMethod.Post, "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist");
-            lcaReq.Content = new StringContent("{\"metadata\":{\"ideType\":\"ANTIGRAVITY\"}}", Encoding.UTF8, "application/json");
-            using var lcaResp = await client.SendAsync(lcaReq);
-            var lcaBody = await lcaResp.Content.ReadAsStringAsync();
-
-            if (!lcaResp.IsSuccessStatusCode)
+            if (lcaStatus == HttpStatusCode.Unauthorized)
             {
-                var statusMsg = lcaResp.StatusCode == System.Net.HttpStatusCode.Unauthorized
-                    ? "Access Token 已过期，请重新捕获登录凭据"
-                    : lcaBody.Contains("UNSUPPORTED_LOCATION", StringComparison.OrdinalIgnoreCase)
-                        ? "当前代理出口地区不受支持 (403)"
-                        : $"查询失败 (HTTP {(int)lcaResp.StatusCode})";
+                token = await EnsureStoredTokenAsync(entry, accounts, idx, proxy, forceRefresh: true);
+                (lcaStatus, lcaBody) = await OAuthClient.PostCloudCodeAsync(
+                    client, "/v1internal:loadCodeAssist", "{\"metadata\":{\"ideType\":\"ANTIGRAVITY\"}}", token);
+            }
+
+            if ((int)lcaStatus < 200 || (int)lcaStatus >= 300)
+            {
+                var statusMsg = MapCloudCodeError(lcaStatus, lcaBody);
                 var failed = new AccountQuotaSnapshot("未知", null, false, statusMsg, [], DateTimeOffset.UtcNow);
                 accounts[idx] = entry with { Quota = failed };
                 WriteAccounts(accounts);
                 return failed;
             }
 
-            string tier = "Standard";
-            string? projectId = null;
-            bool eligible = true;
-            using (var lcaDoc = JsonDocument.Parse(lcaBody))
-            {
-                var r = lcaDoc.RootElement;
-                if (r.TryGetProperty("paidTier", out var pt) && pt.ValueKind == JsonValueKind.Object)
-                    tier = TryGetStr(pt, "name") ?? TryGetStr(pt, "id") ?? "Paid";
-                else if (r.TryGetProperty("currentTier", out var ct) && ct.ValueKind == JsonValueKind.Object)
-                    tier = TryGetStr(ct, "name") ?? TryGetStr(ct, "id") ?? "Free";
-
-                if (r.TryGetProperty("cloudaicompanionProject", out var proj))
-                {
-                    if (proj.ValueKind == JsonValueKind.String) projectId = proj.GetString();
-                    else if (proj.ValueKind == JsonValueKind.Object) projectId = TryGetStr(proj, "id");
-                }
-                if (r.TryGetProperty("ineligibleTiers", out var inel) && inel.ValueKind == JsonValueKind.Array && inel.GetArrayLength() > 0 && string.IsNullOrEmpty(projectId))
-                    eligible = false;
-            }
-
-            var models = new List<ModelQuotaInfo>();
+            var (tier, projectId, eligible) = ParseLoadCodeAssist(lcaBody);
             var famPayload = string.IsNullOrWhiteSpace(projectId) ? "{}" : JsonSerializer.Serialize(new { project = projectId });
-            using var famReq = new HttpRequestMessage(HttpMethod.Post, "https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels");
-            famReq.Content = new StringContent(famPayload, Encoding.UTF8, "application/json");
-            using var famResp = await client.SendAsync(famReq);
-            if (famResp.IsSuccessStatusCode)
-            {
-                var famBody = await famResp.Content.ReadAsStringAsync();
-                using var famDoc = JsonDocument.Parse(famBody);
-                if (famDoc.RootElement.TryGetProperty("models", out var modelsObj) && modelsObj.ValueKind == JsonValueKind.Object)
-                {
-                    foreach (var prop in modelsObj.EnumerateObject())
-                    {
-                        var val = prop.Value;
-                        if (!val.TryGetProperty("quotaInfo", out var qi) || qi.ValueKind != JsonValueKind.Object) continue;
-                        double rem = qi.TryGetProperty("remainingFraction", out var rf) && rf.TryGetDouble(out var d) ? Math.Round(d * 100, 1) : 100.0;
-                        var reset = TryGetStr(qi, "resetTime");
-                        var disp = TryGetStr(val, "displayName") ?? prop.Name;
-                        models.Add(new ModelQuotaInfo(prop.Name, disp, rem, reset));
-                    }
-                }
-            }
+            var (famStatus, famBody) = await OAuthClient.PostCloudCodeAsync(
+                client, "/v1internal:fetchAvailableModels", famPayload, token);
 
-            var snapshot = new AccountQuotaSnapshot(
-                tier,
-                projectId,
-                eligible,
-                eligible ? "可用" : "受限",
-                models.OrderBy(m => m.RemainingPercent).Take(12).ToList(),
-                DateTimeOffset.UtcNow);
+            var models = (int)famStatus is >= 200 and < 300 ? ParseQuotaModels(famBody) : [];
+            var snapshot = new AccountQuotaSnapshot(tier, projectId, eligible, eligible ? "可用" : "受限", models, DateTimeOffset.UtcNow);
             accounts[idx] = entry with { Quota = snapshot };
             WriteAccounts(accounts);
             return snapshot;
@@ -294,14 +252,113 @@ internal sealed class AccountManager(string dataDirectory)
         }
     }
 
+    private async Task<string> EnsureStoredTokenAsync(
+        StoredAccountRecord entry, List<StoredAccountRecord> accounts, int idx, ProxyEndpointSettings proxy, bool forceRefresh)
+    {
+        var pair = OAuthClient.ExtractTokens(entry.Credential);
+        if (!forceRefresh && !OAuthClient.NeedsRefresh(pair) && !string.IsNullOrWhiteSpace(pair.AccessToken))
+            return pair.AccessToken;
+
+        var refreshed = await OAuthClient.TryRefreshAsync(entry.Credential, proxy);
+        if (!refreshed.Ok)
+        {
+            if (!forceRefresh && !string.IsNullOrWhiteSpace(pair.AccessToken)) return pair.AccessToken;
+            throw new UserError(refreshed.Error ?? "该账号缺少有效的 access_token 或 refresh_token，请重新登录捕获。");
+        }
+
+        accounts[idx] = entry with { UpdatedAt = DateTimeOffset.UtcNow };
+        WriteAccounts(accounts);
+
+        var live = ReadLiveAccount();
+        if (live.SignedIn && string.Equals(live.Email, entry.Email, StringComparison.OrdinalIgnoreCase))
+            CredentialVault.WriteGenericCredential(CredentialVault.AntigravityTarget, "antigravity", entry.Credential.ToJsonString());
+
+        return refreshed.AccessToken!;
+    }
+
+    private static async Task<string?> EnsureLiveTokenAsync(JsonObject liveObj, ProxyEndpointSettings proxy)
+    {
+        var pair = OAuthClient.ExtractTokens(liveObj);
+        if (!OAuthClient.NeedsRefresh(pair) && !string.IsNullOrWhiteSpace(pair.AccessToken))
+            return pair.AccessToken;
+
+        var refreshed = await OAuthClient.TryRefreshAsync(liveObj, proxy);
+        if (!refreshed.Ok) return pair.AccessToken;
+
+        CredentialVault.WriteGenericCredential(CredentialVault.AntigravityTarget, "antigravity", liveObj.ToJsonString());
+        return refreshed.AccessToken;
+    }
+
+    private static (string Tier, string? ProjectId, bool Eligible) ParseLoadCodeAssist(string lcaBody)
+    {
+        using var doc = JsonDocument.Parse(lcaBody);
+        var root = doc.RootElement;
+
+        string tier = "Standard";
+        if (root.TryGetProperty("paidTier", out var pt) && pt.ValueKind == JsonValueKind.Object)
+            tier = TryGetStr(pt, "name") ?? TryGetStr(pt, "id") ?? "Paid";
+        else if (root.TryGetProperty("currentTier", out var ct) && ct.ValueKind == JsonValueKind.Object)
+            tier = TryGetStr(ct, "name") ?? TryGetStr(ct, "id") ?? "Free";
+
+        string? projectId = null;
+        if (root.TryGetProperty("cloudaicompanionProject", out var proj))
+            projectId = proj.ValueKind == JsonValueKind.String ? proj.GetString()
+                : proj.ValueKind == JsonValueKind.Object ? TryGetStr(proj, "id") : null;
+
+        bool eligible = !(root.TryGetProperty("ineligibleTiers", out var inel)
+            && inel.ValueKind == JsonValueKind.Array
+            && inel.GetArrayLength() > 0
+            && string.IsNullOrEmpty(projectId));
+
+        return (tier, projectId, eligible);
+    }
+
+    private static List<ModelQuotaInfo> ParseQuotaModels(string famBody)
+    {
+        using var doc = JsonDocument.Parse(famBody);
+        if (!doc.RootElement.TryGetProperty("models", out var modelsObj) || modelsObj.ValueKind != JsonValueKind.Object)
+            return [];
+
+        var byDisplayName = new Dictionary<string, ModelQuotaInfo>(StringComparer.OrdinalIgnoreCase);
+        foreach (var prop in modelsObj.EnumerateObject())
+        {
+            var val = prop.Value;
+            if (!val.TryGetProperty("quotaInfo", out var qi) || qi.ValueKind != JsonValueKind.Object) continue;
+
+            var disp = TryGetStr(val, "displayName")?.Trim();
+            if (string.IsNullOrWhiteSpace(disp)) continue; // Skip internal tab/tiered codenames
+
+            var reset = TryGetStr(qi, "resetTime");
+            double rem = qi.TryGetProperty("remainingFraction", out var rf) && rf.TryGetDouble(out var d)
+                ? Math.Clamp(Math.Round(d * 100, 1), 0, 100)
+                : string.IsNullOrWhiteSpace(reset) ? 100.0 : 0.0; // Proto3 omits 0.0 when resetTime is present
+
+            if (!byDisplayName.TryGetValue(disp, out var existing) || rem < existing.RemainingPercent)
+                byDisplayName[disp] = new ModelQuotaInfo(prop.Name, disp, rem, reset);
+        }
+
+        return byDisplayName.Values
+            .OrderBy(m => m.RemainingPercent)
+            .ThenBy(m => m.DisplayName, StringComparer.OrdinalIgnoreCase)
+            .Take(12)
+            .ToList();
+    }
+
+    private static string MapCloudCodeError(HttpStatusCode status, string body)
+    {
+        if (status == HttpStatusCode.Unauthorized) return "登录令牌失效，请重新捕获凭据";
+        if (body.Contains("UNSUPPORTED_LOCATION", StringComparison.OrdinalIgnoreCase)) return "当前代理出口地区不受支持 (403)";
+        if (body.Contains("VALIDATION_REQUIRED", StringComparison.OrdinalIgnoreCase)) return "账号需要安全验证 (403)";
+        return $"查询失败 (HTTP {(int)status})";
+    }
+
     private AccountSummaryView SaveFromRawJson(string rawJson, string? customLabel)
     {
-        var credObj = JsonNode.Parse(rawJson) as JsonObject
-            ?? throw new UserError("凭据 JSON 格式无效。");
+        var credObj = JsonNode.Parse(rawJson) as JsonObject ?? throw new UserError("凭据 JSON 格式无效。");
         var email = GetStr(credObj, "id_token_email") ?? GetStr(credObj, "email")
             ?? ReadLiveAccount().Email
             ?? throw new UserError("凭据中未包含邮箱信息。");
-        var method = GetStr(credObj, "auth_method") ?? "oauth";
+        var method = GetStr(credObj, "auth_method") ?? GetStr(credObj, "type") ?? "oauth";
         var installId = File.Exists(InstallationIdPath) ? LocalFiles.ReadText(InstallationIdPath).Trim() : null;
 
         var accounts = ReadAccounts();
@@ -309,33 +366,34 @@ internal sealed class AccountManager(string dataDirectory)
         var label = !string.IsNullOrWhiteSpace(customLabel) ? customLabel.Trim()
             : idx >= 0 ? accounts[idx].Label : email.Split('@')[0];
 
-        StoredAccountRecord record;
-        if (idx >= 0)
-        {
-            record = accounts[idx] with
+        var record = idx >= 0
+            ? accounts[idx] with
             {
                 Label = label,
                 AuthMethod = method,
                 InstallationId = installId ?? accounts[idx].InstallationId,
                 Credential = credObj,
                 UpdatedAt = DateTimeOffset.UtcNow
-            };
-            accounts[idx] = record;
-        }
-        else
-        {
-            record = new StoredAccountRecord(
-                Guid.NewGuid(),
-                email,
-                label,
-                method,
-                installId,
-                credObj,
-                DateTimeOffset.UtcNow);
-            accounts.Add(record);
-        }
+            }
+            : new StoredAccountRecord(Guid.NewGuid(), email, label, method, installId, credObj, DateTimeOffset.UtcNow);
+
+        if (idx >= 0) accounts[idx] = record;
+        else accounts.Add(record);
+
         WriteAccounts(accounts);
-        return new AccountSummaryView(record.Id, record.Email, record.Label, record.AuthMethod, true, HasRefreshToken(credObj), record.UpdatedAt, record.Quota);
+        bool hasRefresh = !string.IsNullOrWhiteSpace(OAuthClient.ExtractTokens(credObj).RefreshToken);
+        return new AccountSummaryView(record.Id, record.Email, record.Label, record.AuthMethod, true, hasRefresh, record.UpdatedAt, record.Quota);
+    }
+
+    private static string? ReadEmailFromAppStorage()
+    {
+        if (!File.Exists(AppStoragePath)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(LocalFiles.ReadText(AppStoragePath));
+            return TryGetStr(doc.RootElement, "agy.onboarding.lastLoginUsername");
+        }
+        catch { return null; }
     }
 
     private static void UpdateAppStorageEmail(string email)
@@ -343,57 +401,20 @@ internal sealed class AccountManager(string dataDirectory)
         if (!File.Exists(AppStoragePath)) return;
         try
         {
-            var raw = LocalFiles.ReadText(AppStoragePath);
-            var obj = JsonNode.Parse(raw) as JsonObject;
-            if (obj is null) return;
+            if (JsonNode.Parse(LocalFiles.ReadText(AppStoragePath)) is not JsonObject obj) return;
             obj["agy.onboarding.lastLoginUsername"] = email;
             LocalFiles.WriteText(AppStoragePath, obj.ToJsonString(JsonOptions));
         }
         catch { }
     }
 
-    private sealed record LegacyRecord(
-        Guid Id,
-        string Email,
-        string Label,
-        string AuthMethod,
-        string? InstallationId,
-        string ProtectedPayload,
-        DateTimeOffset UpdatedAt,
-        AccountQuotaSnapshot? Quota = null);
-
-    private List<StoredAccountRecord> ReadAccounts()
-    {
-        if (File.Exists(AccountsPath))
-            return LocalFiles.ReadJson<List<StoredAccountRecord>>(AccountsPath, JsonOptions) ?? [];
-
-        if (File.Exists(LegacyVaultPath))
-        {
-            var legacy = LocalFiles.ReadJson<List<LegacyRecord>>(LegacyVaultPath, JsonOptions) ?? [];
-            var migrated = new List<StoredAccountRecord>();
-            foreach (var item in legacy)
-            {
-                var plain = CredentialVault.TryUnprotectLegacyString(item.ProtectedPayload);
-                if (plain is null) continue;
-                if (JsonNode.Parse(plain) is JsonObject cred)
-                    migrated.Add(new StoredAccountRecord(item.Id, item.Email, item.Label, item.AuthMethod, item.InstallationId, cred, item.UpdatedAt, item.Quota));
-            }
-            WriteAccounts(migrated);
-            try { File.Delete(LegacyVaultPath); } catch { }
-            return migrated;
-        }
-        return [];
-    }
+    private List<StoredAccountRecord> ReadAccounts() =>
+        File.Exists(AccountsPath)
+            ? LocalFiles.ReadJson<List<StoredAccountRecord>>(AccountsPath, JsonOptions) ?? []
+            : [];
 
     private void WriteAccounts(List<StoredAccountRecord> accounts) =>
         LocalFiles.WriteText(AccountsPath, JsonSerializer.Serialize(accounts, JsonOptions));
-
-    private static bool HasRefreshToken(JsonObject root)
-    {
-        if (root["token"] is JsonObject t)
-            return !string.IsNullOrWhiteSpace(GetStr(t, "refresh_token"));
-        return !string.IsNullOrWhiteSpace(GetStr(root, "refresh_token"));
-    }
 
     private static string? TryGetStr(JsonElement el, string key) =>
         el.TryGetProperty(key, out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;

@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -14,69 +13,61 @@ internal sealed record CodeSandboxSettings(
     List<string> DenyGrants,
     bool IsFullyUnrestricted);
 
+internal sealed record ConversationContextInfo(
+    string Id,
+    long PbBytes,
+    double ContextPercent,
+    int ArtifactCount,
+    string BrainPath,
+    DateTimeOffset UpdatedAt);
+
 internal sealed record SandboxStatus(
-    bool ElectronNoSandbox,
-    bool ChildInjectionEnabled,
     CodeSandboxSettings CodeSandbox,
     string GeminiConfigPath,
-    string? InstallationUuid,
-    string? LastSelectedModel,
-    string? ProductSkin,
-    bool ShortcutExists,
-    string ShortcutPath,
-    string AgyHelperPath,
-    bool AgyHelperExists);
+    List<ConversationContextInfo> RecentContexts);
 
-internal sealed class SandboxManager(string dataDirectory)
+internal sealed class SandboxManager
 {
     private static readonly JsonSerializerOptions PrettyJson = new() { WriteIndented = true };
 
     private static string GeminiDir => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".gemini");
 
-    private static string GeminiAntigravityDir => Path.Combine(GeminiDir, "antigravity");
     public string GeminiConfigPath => Path.Combine(GeminiDir, "config", "config.json");
 
-    public string ShortcutPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory, Environment.SpecialFolderOption.DoNotVerify),
-        "Antigravity (SnowHalo).lnk");
+    public SandboxStatus GetStatus() => new(ReadCodeSandboxSettings(), GeminiConfigPath, ListRecentContexts());
 
-    public string AgyHelperPath => Path.Combine(dataDirectory, "bin", "agy-unrestricted.cmd");
-
-    public SandboxStatus GetStatus(SnowHaloProxyConfig cfg)
+    public static List<ConversationContextInfo> ListRecentContexts(int limit = 15)
     {
-        string? uuid = null;
-        string? model = null;
-        string? skin = null;
+        var baseDir = Path.Combine(GeminiDir, "antigravity");
+        var convDir = Path.Combine(baseDir, "conversations");
+        var brainDir = Path.Combine(baseDir, "brain");
+        if (!Directory.Exists(convDir)) return [];
 
-        var idPath = Path.Combine(GeminiAntigravityDir, "installation_id");
-        if (File.Exists(idPath)) uuid = LocalFiles.ReadText(idPath).Trim();
+        var files = new DirectoryInfo(convDir)
+            .EnumerateFiles("*.pb")
+            .OrderByDescending(f => f.LastWriteTimeUtc)
+            .Take(limit);
 
-        var pbtxtPath = Path.Combine(GeminiAntigravityDir, "antigravity_state.pbtxt");
-        if (File.Exists(pbtxtPath))
+        var result = new List<ConversationContextInfo>();
+        foreach (var file in files)
         {
-            foreach (var line in LocalFiles.ReadText(pbtxtPath).Split('\n'))
-            {
-                var trimmed = line.Trim();
-                if (trimmed.StartsWith("last_selected_agent_model:", StringComparison.Ordinal))
-                    model = trimmed["last_selected_agent_model:".Length..].Trim();
-                else if (trimmed.StartsWith("product_skin:", StringComparison.Ordinal))
-                    skin = trimmed["product_skin:".Length..].Trim();
-            }
+            var id = Path.GetFileNameWithoutExtension(file.Name);
+            var brainPath = Path.Combine(brainDir, id);
+            int artifacts = Directory.Exists(brainPath)
+                ? Directory.EnumerateFiles(brainPath, "*", SearchOption.TopDirectoryOnly).Count()
+                : 0;
+            // Empirical footprint ratio relative to a ~1.5 MB typical long conversation window
+            double pct = Math.Clamp(Math.Round(file.Length / 15000.0, 1), 1, 100);
+            result.Add(new ConversationContextInfo(
+                id,
+                file.Length,
+                pct,
+                artifacts,
+                Directory.Exists(brainPath) ? brainPath : file.FullName,
+                new DateTimeOffset(file.LastWriteTimeUtc, TimeSpan.Zero)));
         }
-
-        return new SandboxStatus(
-            cfg.UnrestrictedSandbox,
-            cfg.ChildInjection,
-            ReadCodeSandboxSettings(),
-            GeminiConfigPath,
-            uuid,
-            model,
-            skin,
-            File.Exists(ShortcutPath),
-            ShortcutPath,
-            AgyHelperPath,
-            File.Exists(AgyHelperPath));
+        return result;
     }
 
     public CodeSandboxSettings ReadCodeSandboxSettings()
@@ -141,70 +132,6 @@ internal sealed class SandboxManager(string dataDirectory)
 
         LocalFiles.WriteText(GeminiConfigPath, root.ToJsonString(PrettyJson));
         return ReadCodeSandboxSettings();
-    }
-
-    public CodeSandboxSettings ApplyUnrestrictedPreset(bool unrestricted)
-    {
-        var current = ReadCodeSandboxSettings();
-        if (unrestricted)
-        {
-            return SaveCodeSandboxSettings(current with
-            {
-                EnableTerminalSandbox = false,
-                PermissionPreset = "AGENT_PERMISSION_PRESET_TURBO",
-                AutoExecutionPolicy = "CASCADE_COMMANDS_AUTO_EXECUTION_EAGER",
-                ArtifactReviewMode = "ARTIFACT_REVIEW_MODE_TURBO",
-                BrowserJsExecutionPolicy = "BROWSER_JS_EXECUTION_POLICY_TURBO"
-            });
-        }
-        return SaveCodeSandboxSettings(current with
-        {
-            EnableTerminalSandbox = true,
-            PermissionPreset = "AGENT_PERMISSION_PRESET_DEFAULT",
-            AutoExecutionPolicy = "CASCADE_COMMANDS_AUTO_EXECUTION_PROCEED_IN_SANDBOX",
-            ArtifactReviewMode = "ARTIFACT_REVIEW_MODE_AUTO",
-            BrowserJsExecutionPolicy = "BROWSER_JS_EXECUTION_POLICY_MODEL_DECIDES"
-        });
-    }
-
-    public void CreateOrUpdateDesktopShortcut(string? antigravityExecutable)
-    {
-        var launcher = Path.Combine(AppContext.BaseDirectory, "SnowHaloLauncher.exe");
-        if (!File.Exists(launcher))
-            throw new UserError("找不到 SnowHaloLauncher.exe。");
-        var iconTarget = antigravityExecutable ?? AntigravityDesktop.FindExecutable() ?? launcher;
-
-        var shellType = Type.GetTypeFromProgID("WScript.Shell")
-            ?? throw new UserError("无法创建 Windows 快捷方式对象。");
-        dynamic shell = Activator.CreateInstance(shellType)!;
-        try
-        {
-            dynamic shortcut = shell.CreateShortcut(ShortcutPath);
-            try
-            {
-                shortcut.TargetPath = launcher;
-                shortcut.WorkingDirectory = AppContext.BaseDirectory;
-                shortcut.Description = "通过 SnowHalo 启动 Antigravity（透明代理 + 无限制沙盒 + 界面状态显示）";
-                shortcut.IconLocation = $"{iconTarget},0";
-                shortcut.Save();
-            }
-            finally { Marshal.FinalReleaseComObject(shortcut); }
-        }
-        finally { Marshal.FinalReleaseComObject(shell); }
-    }
-
-    public void RemoveDesktopShortcut()
-    {
-        if (File.Exists(ShortcutPath)) File.Delete(ShortcutPath);
-    }
-
-    public string EnsureAgyUnrestrictedHelper()
-    {
-        var script = "@echo off\r\n" +
-                     "REM SnowHalo Unrestricted CLI Helper\r\n" +
-                     "agy --dangerously-skip-permissions %*\r\n";
-        LocalFiles.WriteText(AgyHelperPath, script);
-        return AgyHelperPath;
     }
 
     private JsonObject ReadGeminiConfigObject()

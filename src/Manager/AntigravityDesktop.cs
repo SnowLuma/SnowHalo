@@ -7,7 +7,8 @@ using Microsoft.Win32;
 
 namespace SnowHalo;
 
-internal sealed record ProcessSnapshot(int Pid, string Name, bool Injected);
+internal sealed record ProcessSnapshot(int Pid, int ParentPid, string Name, string Role, bool Injected, int Depth);
+
 internal sealed record ClientRuntimeInfo(
     bool Running,
     int? MainPid,
@@ -36,34 +37,36 @@ internal static class AntigravityDesktop
             if (File.Exists(path)) return Path.GetFullPath(path);
         }
 
-        foreach (var hive in new[] { Registry.CurrentUser, Registry.LocalMachine })
+        return FindInUninstallRegistry(Registry.CurrentUser) ?? FindInUninstallRegistry(Registry.LocalMachine);
+    }
+
+    private static string? FindInUninstallRegistry(RegistryKey hive)
+    {
+        try
         {
-            try
+            using var uninstall = hive.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall");
+            if (uninstall is null) return null;
+            foreach (var subName in uninstall.GetSubKeyNames())
             {
-                using var uninstall = hive.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall");
-                if (uninstall is null) continue;
-                foreach (var subName in uninstall.GetSubKeyNames())
+                using var sub = uninstall.OpenSubKey(subName);
+                if (sub?.GetValue("DisplayName") is not string name ||
+                    !name.Contains("Antigravity", StringComparison.OrdinalIgnoreCase)) continue;
+
+                if (sub.GetValue("InstallLocation") is string installLoc && !string.IsNullOrWhiteSpace(installLoc))
                 {
-                    using var sub = uninstall.OpenSubKey(subName);
-                    if (sub?.GetValue("DisplayName") is not string name ||
-                        !name.Contains("Antigravity", StringComparison.OrdinalIgnoreCase)) continue;
-                    var installLoc = sub.GetValue("InstallLocation") as string;
-                    if (!string.IsNullOrWhiteSpace(installLoc))
-                    {
-                        var exe = Path.Combine(installLoc.Trim('"'), "Antigravity.exe");
-                        if (File.Exists(exe)) return Path.GetFullPath(exe);
-                    }
-                    var icon = sub.GetValue("DisplayIcon") as string;
-                    if (!string.IsNullOrWhiteSpace(icon))
-                    {
-                        var exe = icon.Split(',')[0].Trim().Trim('"');
-                        if (File.Exists(exe) && Path.GetFileName(exe).Equals("Antigravity.exe", StringComparison.OrdinalIgnoreCase))
-                            return Path.GetFullPath(exe);
-                    }
+                    var exe = Path.Combine(installLoc.Trim('"'), "Antigravity.exe");
+                    if (File.Exists(exe)) return Path.GetFullPath(exe);
+                }
+
+                if (sub.GetValue("DisplayIcon") is string icon && !string.IsNullOrWhiteSpace(icon))
+                {
+                    var exe = icon.Split(',')[0].Trim().Trim('"');
+                    if (File.Exists(exe) && Path.GetFileName(exe).Equals("Antigravity.exe", StringComparison.OrdinalIgnoreCase))
+                        return Path.GetFullPath(exe);
                 }
             }
-            catch (Exception e) when (e is UnauthorizedAccessException or System.Security.SecurityException) { }
         }
+        catch (Exception e) when (e is UnauthorizedAccessException or System.Security.SecurityException) { }
         return null;
     }
 
@@ -94,42 +97,150 @@ internal static class AntigravityDesktop
         catch (UserError ue) { error = ue.Message; }
 
         var shellPid = FindShellPid();
-        var list = new List<ProcessSnapshot>();
-        foreach (var procName in new[] { "Antigravity", "language_server" })
-        {
-            foreach (var proc in Process.GetProcessesByName(procName))
-            {
-                try
-                {
-                    bool injected = shellPid == proc.Id || HasSnowHaloModule(proc);
-                    list.Add(new ProcessSnapshot(proc.Id, proc.ProcessName, injected));
-                }
-                catch { }
-                finally { proc.Dispose(); }
-            }
-        }
+        var list = BuildProcessTree(shellPid);
+        int? mainPid = shellPid ?? list.FirstOrDefault(p => p.Name.Equals("Antigravity", StringComparison.OrdinalIgnoreCase) && p.Depth == 0)?.Pid;
 
-        int? mainPid = shellPid ?? list.FirstOrDefault(p => p.Name.Equals("Antigravity", StringComparison.OrdinalIgnoreCase))?.Pid;
         return new ClientRuntimeInfo(
             list.Count > 0,
             mainPid,
             shellPid.HasValue || list.Any(p => p.Injected),
-            list.OrderBy(p => p.Name).ThenBy(p => p.Pid).ToList(),
+            list,
             exe,
             error);
     }
 
-    private static bool HasSnowHaloModule(Process proc)
+    private sealed record RawProc(int Pid, int ParentPid, string ExeName, string BaseName);
+
+    private static List<ProcessSnapshot> BuildProcessTree(int? shellPid)
+    {
+        var all = SnapshotAllProcesses();
+        var byPid = all.ToDictionary(p => p.Pid);
+        var childrenMap = new Dictionary<int, List<RawProc>>();
+        foreach (var p in all)
+        {
+            if (!childrenMap.TryGetValue(p.ParentPid, out var children))
+                childrenMap[p.ParentPid] = children = [];
+            children.Add(p);
+        }
+
+        // Antigravity roots + standalone language_server roots if parent exited
+        var roots = all
+            .Where(p => p.BaseName.Equals("Antigravity", StringComparison.OrdinalIgnoreCase)
+                && (!byPid.TryGetValue(p.ParentPid, out var parent)
+                    || !parent.BaseName.Equals("Antigravity", StringComparison.OrdinalIgnoreCase)))
+            .OrderBy(p => p.Pid == shellPid ? 0 : 1)
+            .ThenBy(p => p.Pid)
+            .ToList();
+
+        var visited = new HashSet<int>();
+        var result = new List<ProcessSnapshot>();
+
+        void Visit(RawProc raw, int depth)
+        {
+            if (!visited.Add(raw.Pid)) return;
+            if (!IsRelevantProcess(raw.BaseName, depth)) return;
+
+            bool injected = shellPid == raw.Pid || HasSnowHaloModule(raw.Pid);
+            string role = ClassifyRole(raw.BaseName, raw.Pid, depth);
+            result.Add(new ProcessSnapshot(raw.Pid, raw.ParentPid, raw.BaseName, role, injected, depth));
+
+            if (!childrenMap.TryGetValue(raw.Pid, out var children)) return;
+            foreach (var child in children.OrderBy(c => c.BaseName).ThenBy(c => c.Pid))
+                Visit(child, depth + 1);
+        }
+
+        foreach (var root in roots)
+            Visit(root, 0);
+
+        foreach (var ls in all.Where(p => p.BaseName.Equals("language_server", StringComparison.OrdinalIgnoreCase) && !visited.Contains(p.Pid)))
+            Visit(ls, 0);
+
+        return result;
+    }
+
+    private static bool IsRelevantProcess(string baseName, int depth)
+    {
+        if (baseName.Equals("Antigravity", StringComparison.OrdinalIgnoreCase) ||
+            baseName.Equals("language_server", StringComparison.OrdinalIgnoreCase))
+            return true;
+        return depth > 0 && (baseName.Equals("node", StringComparison.OrdinalIgnoreCase)
+            || baseName.Equals("agy", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static string ClassifyRole(string baseName, int pid, int depth)
+    {
+        if (baseName.Equals("language_server", StringComparison.OrdinalIgnoreCase)) return "语言服务器";
+        if (baseName.Equals("node", StringComparison.OrdinalIgnoreCase)) return "Node";
+        if (baseName.Equals("agy", StringComparison.OrdinalIgnoreCase)) return "Agent CLI";
+        if (!baseName.Equals("Antigravity", StringComparison.OrdinalIgnoreCase)) return baseName;
+        if (depth == 0) return "主进程";
+
+        var cmd = ReadProcessCommandLine(pid);
+        if (cmd.Contains("--type=gpu-process", StringComparison.OrdinalIgnoreCase)) return "GPU";
+        if (cmd.Contains("--type=renderer", StringComparison.OrdinalIgnoreCase)) return "渲染";
+        if (cmd.Contains("--type=crashpad-handler", StringComparison.OrdinalIgnoreCase)) return "崩溃监控";
+        if (cmd.Contains("network.mojom.NetworkService", StringComparison.OrdinalIgnoreCase)) return "网络服务";
+        if (cmd.Contains("--type=utility", StringComparison.OrdinalIgnoreCase)) return "工具";
+        if (cmd.Contains("--type=", StringComparison.OrdinalIgnoreCase)) return "子进程";
+        return "主窗口";
+    }
+
+    private static List<RawProc> SnapshotAllProcesses()
+    {
+        var list = new List<RawProc>();
+        IntPtr snap = CreateToolhelp32Snapshot(0x00000002 /* TH32CS_SNAPPROCESS */, 0);
+        if (snap == IntPtr.Zero || snap == new IntPtr(-1)) return list;
+        try
+        {
+            var pe = new ProcessEntry32W { dwSize = (uint)Marshal.SizeOf<ProcessEntry32W>() };
+            if (!Process32FirstW(snap, ref pe)) return list;
+            do
+            {
+                string exe = pe.szExeFile ?? "";
+                string baseName = Path.GetFileNameWithoutExtension(exe);
+                list.Add(new RawProc((int)pe.th32ProcessID, (int)pe.th32ParentProcessID, exe, baseName));
+            } while (Process32NextW(snap, ref pe));
+        }
+        finally { CloseHandle(snap); }
+        return list;
+    }
+
+    private static string ReadProcessCommandLine(int pid)
+    {
+        IntPtr handle = OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, false, pid);
+        if (handle == IntPtr.Zero) return "";
+        try
+        {
+            int status = NtQueryInformationProcess(handle, 60 /* ProcessCommandLineInformation */, IntPtr.Zero, 0, out int size);
+            if (size <= 0 || (status != 0 && status != unchecked((int)0xC0000004) && status != unchecked((int)0xC0000023)))
+                return "";
+
+            IntPtr buf = Marshal.AllocHGlobal(size);
+            try
+            {
+                if (NtQueryInformationProcess(handle, 60, buf, size, out _) != 0) return "";
+                var us = Marshal.PtrToStructure<UnicodeString>(buf);
+                return us.Buffer == IntPtr.Zero || us.Length == 0
+                    ? ""
+                    : Marshal.PtrToStringUni(us.Buffer, us.Length / 2) ?? "";
+            }
+            finally { Marshal.FreeHGlobal(buf); }
+        }
+        finally { CloseHandle(handle); }
+    }
+
+    private static bool HasSnowHaloModule(int pid)
     {
         try
         {
+            using var proc = Process.GetProcessById(pid);
             foreach (ProcessModule m in proc.Modules)
             {
                 if (m.ModuleName.Equals("SnowHaloShell.dll", StringComparison.OrdinalIgnoreCase))
                     return true;
             }
         }
-        catch (Exception e) when (e is Win32Exception or InvalidOperationException or NotSupportedException) { }
+        catch (Exception e) when (e is Win32Exception or InvalidOperationException or NotSupportedException or ArgumentException) { }
         return false;
     }
 
@@ -210,6 +321,25 @@ internal static class AntigravityDesktop
         finally { pinned.Free(); }
     }
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct ProcessEntry32W
+    {
+        public uint dwSize, cntUsage, th32ProcessID;
+        public IntPtr th32DefaultHeapID;
+        public uint th32ModuleID, cntThreads, th32ParentProcessID;
+        public int pcPriClassBase;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string szExeFile;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct UnicodeString
+    {
+        public ushort Length, MaximumLength;
+        public IntPtr Buffer;
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     private struct CopyDataStruct
     {
@@ -217,6 +347,24 @@ internal static class AntigravityDesktop
         public int CbData;
         public IntPtr LpData;
     }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint processId);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool Process32FirstW(IntPtr snapshot, ref ProcessEntry32W entry);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool Process32NextW(IntPtr snapshot, ref ProcessEntry32W entry);
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr OpenProcess(uint desiredAccess, bool inheritHandle, int processId);
+
+    [DllImport("kernel32.dll")]
+    private static extern bool CloseHandle(IntPtr handle);
+
+    [DllImport("ntdll.dll")]
+    private static extern int NtQueryInformationProcess(IntPtr handle, int infoClass, IntPtr info, int size, out int returnLength);
 
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr window, out int processId);

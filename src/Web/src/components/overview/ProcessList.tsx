@@ -8,22 +8,24 @@ interface Props {
 
 export function ProcessList({ processes }: Props) {
   return (
-    <SectionBlock title="进程">
+    <SectionBlock title={`进程${processes.length > 0 ? ` (${processes.length})` : ''}`}>
       {processes.length === 0 ? (
         <div className="field-row">
           <span className="field-label">状态</span>
-          <span className="card-sub">未运行</span>
+          <span className="muted-note">未运行</span>
         </div>
       ) : (
-        processes.map((p) => (
-          <div className="field-row" key={p.pid}>
-            <span className="field-label mono">{p.name}</span>
-            <div className="field-control">
-              <span className="mono" style={{ fontSize: 12.5, color: 'var(--muted)' }}>PID {p.pid}</span>
+        <div className="process-grid">
+          {processes.map((p) => (
+            <div className="process-item" key={p.pid}>
+              <div className="process-item-meta">
+                <span className="field-label mono">{p.name}</span>
+                <span className="mono muted-note">PID {p.pid}</span>
+              </div>
               <StatusPill tone={p.injected ? 'live' : 'warn'} label={p.injected ? '已注入' : '未注入'} />
             </div>
-          </div>
-        ))
+          ))}
+        </div>
       )}
     </SectionBlock>
   );

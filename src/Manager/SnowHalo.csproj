@@ -21,6 +21,7 @@
   </PropertyGroup>
   <ItemGroup>
     <AssemblyMetadata Include="InstallerId" Value="$(InstallerId)" />
+    <AssemblyMetadata Include="RepositoryUrl" Value="$(RepositoryUrl)" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3719.77" />
     <Content Include="$(ApplicationIcon)" Link="favicon.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>

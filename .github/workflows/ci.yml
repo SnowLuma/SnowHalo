@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: src/Web/package-lock.json
+
+      - name: Resolve version
+        id: version
+        shell: pwsh
+        run: |
+          $v = if ($env:GITHUB_REF -like 'refs/tags/v*') { $env:GITHUB_REF_NAME.Substring(1) } else { '0.0.0-ci.' + $env:GITHUB_RUN_NUMBER }
+          "value=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Publish
+        run: dotnet publish src/Manager/SnowHalo.csproj -c Release -r win-x64 --self-contained true -p:Version=${{ steps.version.outputs.value }} -o dist/publish
+
+      - name: Build installer
+        run: |
+          choco install innosetup -y --no-progress
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp installer\SnowHalo.iss
+
+      - name: Zip portable
+        shell: pwsh
+        run: Get-ChildItem dist/publish -Exclude AppInfo.iss | Compress-Archive -DestinationPath "dist/SnowHalo-${{ steps.version.outputs.value }}-win-x64.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SnowHalo-${{ steps.version.outputs.value }}
+          path: |
+            dist/SnowHalo-Setup-*.exe
+            dist/SnowHalo-*-win-x64.zip
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/SnowHalo-Setup-*.exe
+            dist/SnowHalo-*-win-x64.zip

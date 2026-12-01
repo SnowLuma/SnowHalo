@@ -2,8 +2,11 @@ export const cx = (...names: Array<string | false | undefined>) => names.filter(
 
 export interface ProcessSnapshot {
   pid: number;
+  parentPid: number;
   name: string;
+  role: string;
   injected: boolean;
+  depth: number;
 }
 
 export interface Running {
@@ -37,8 +40,6 @@ export interface TimeoutSettings {
 
 export interface RoutingSettings {
   use_default_private: boolean;
-  default_action: string;
-  enabled: boolean;
 }
 
 export interface ProxyRulesSettings {
@@ -49,10 +50,9 @@ export interface ProxyRulesSettings {
   routing: RoutingSettings;
 }
 
-export interface OverlaySettings {
-  enabled: boolean;
-  position: 'top-right' | 'top-left' | 'bottom-right';
-  account_email: string;
+export interface ExtensionSettings {
+  markdown_context_menu: boolean;
+  context_display: boolean;
 }
 
 export interface SnowHaloProxyConfig {
@@ -67,7 +67,7 @@ export interface SnowHaloProxyConfig {
   log_level: string;
   traffic_logging: boolean;
   unrestricted_sandbox: boolean;
-  overlay: OverlaySettings;
+  extensions?: ExtensionSettings;
 }
 
 export interface ModelQuotaInfo {
@@ -130,24 +130,27 @@ export interface CodeSandboxSettings {
   isFullyUnrestricted: boolean;
 }
 
-export interface SandboxStatus {
-  electronNoSandbox: boolean;
-  childInjectionEnabled: boolean;
-  codeSandbox: CodeSandboxSettings;
-  geminiConfigPath: string;
-  installationUuid: string | null;
-  lastSelectedModel: string | null;
-  productSkin: string | null;
-  shortcutExists: boolean;
-  shortcutPath: string;
-  agyHelperPath: string;
-  agyHelperExists: boolean;
+export interface ConversationContextInfo {
+  id: string;
+  pbBytes: number;
+  contextPercent: number;
+  artifactCount: number;
+  brainPath: string;
+  updatedAt: string;
 }
 
-export interface LegacyPatchInfo {
-  hasLegacyVersionDll: boolean;
-  hasLegacyConfig: boolean;
-  installDir: string | null;
+export interface SandboxStatus {
+  codeSandbox: CodeSandboxSettings;
+  geminiConfigPath: string;
+  recentContexts: ConversationContextInfo[];
+}
+
+export interface UpdateRelease {
+  version: string;
+  fileName: string;
+  url: string;
+  size: number;
+  digest: string;
 }
 
 export interface Preferences {
@@ -161,11 +164,10 @@ export interface Preferences {
 export type Appearance = Pick<Preferences, 'transparentBackground' | 'backgroundTransparency'>;
 
 export interface State {
-  app: { version: string };
+  app: { version: string; installed: boolean };
   client: { executable: string | null; error: string | null };
   running: Running;
   proxyConfig: SnowHaloProxyConfig;
-  legacyPatch: LegacyPatchInfo;
   liveAccount: LiveAccount;
   accounts: AccountSummary[];
   sandbox: SandboxStatus;

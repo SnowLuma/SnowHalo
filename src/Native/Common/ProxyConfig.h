@@ -12,7 +12,7 @@ namespace SnowHalo {
 
 struct ProxyConfig {
     bool enabled = false;
-    std::string type = "socks5"; // "socks5" or "http"
+    std::string type = "socks5";
     std::string host = "127.0.0.1";
     uint16_t port = 7890;
     std::string username;
@@ -26,7 +26,7 @@ struct ProxyConfig {
     int recvTimeoutMs = 5000;
 
     bool childInjectionEnabled = true;
-    std::string childInjectionMode = "filtered"; // "filtered" or "all"
+    std::string childInjectionMode = "filtered";
     std::vector<std::string> targetProcesses{
         "Antigravity.exe", "language_server.exe", "language_server_windows", "node.exe", "agy.exe"
     };
@@ -36,17 +36,14 @@ struct ProxyConfig {
 
     std::vector<uint16_t> allowedPorts{80, 443};
     bool bypassPrivate = true;
-    std::string ipv6Mode = "proxy";   // "proxy", "direct", "block"
-    std::string dnsMode = "fake_ip";  // "fake_ip", "direct"
-    std::string udpMode = "auto";     // "auto", "block"
+    std::string ipv6Mode = "proxy";
+    std::string dnsMode = "fake_ip";
+    std::string udpMode = "auto";
 
     std::string logLevel = "info";
     bool trafficLogging = false;
-
     bool unrestrictedSandbox = true;
-    bool overlayEnabled = true;
-    std::string overlayPosition = "top-right"; // "top-right", "top-left", "bottom-right"
-    std::string accountEmail;
+    bool markdownContextMenu = true;
 };
 
 inline std::wstring Utf8ToWide(const std::string& s) {
@@ -166,11 +163,8 @@ inline ProxyConfig LoadProxyConfig(const std::wstring& path = GetDefaultProxyCon
     cfg.logLevel = ToLowerAscii(root.Str("log_level", cfg.logLevel));
     cfg.trafficLogging = root.Bool("traffic_logging", cfg.trafficLogging);
     cfg.unrestrictedSandbox = root.Bool("unrestricted_sandbox", cfg.unrestrictedSandbox);
-
-    if (auto ov = root.Get("overlay"); ov && ov->kind == Json::Kind::Object) {
-        cfg.overlayEnabled = ov->Bool("enabled", cfg.overlayEnabled);
-        cfg.overlayPosition = ToLowerAscii(ov->Str("position", cfg.overlayPosition));
-        cfg.accountEmail = ov->Str("account_email", "");
+    if (auto ext = root.Get("extensions"); ext && ext->kind == Json::Kind::Object) {
+        cfg.markdownContextMenu = ext->Bool("markdown_context_menu", cfg.markdownContextMenu);
     }
     return cfg;
 }

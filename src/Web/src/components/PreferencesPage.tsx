@@ -42,7 +42,7 @@ export function PreferencesPage({
 
   return (
     <article className="preferences-page">
-      <button className="back-link" disabled={!!busy} onClick={back}>
+      <button className="back-link" data-back disabled={!!busy} onClick={back}>
         <i aria-hidden="true" />
         返回
       </button>

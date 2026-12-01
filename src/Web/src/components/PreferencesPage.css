@@ -1,6 +1,6 @@
 .preferences-page {
   width: 100%;
-  max-width: 980px;
+  max-width: min(var(--page-max), 1240px);
   margin: 0 auto;
   padding: 20px var(--gutter) 48px;
 }
@@ -14,19 +14,20 @@
   color: var(--muted);
   font-size: 12px;
 }
-.back-link i { width: 6px; height: 6px; border: solid currentColor; border-width: 0 0 1px 1px; transform: rotate(45deg); }
+.back-link i { width: 6px; height: 6px; border: solid currentColor; border-width: 0 0 1px 1px; transform: rotate(45deg); transition: transform 140ms ease; }
 .back-link:hover { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+.back-link:hover i { transform: translateX(-2px) rotate(45deg); }
 .preferences-page h1 { margin: 18px 0 24px; font-size: clamp(26px, 3vw, 38px); font-weight: 560; letter-spacing: -.03em; }
 .preference-section {
   display: grid;
-  grid-template-columns: minmax(140px, 24%) minmax(0, 1fr);
+  grid-template-columns: minmax(140px, 210px) minmax(0, 1fr);
   column-gap: 28px;
   align-items: baseline;
   border-top: 1px solid var(--line);
   padding: 19px 0 24px;
 }
 .preference-section h2 { margin: 0; font-size: 15.5px; font-weight: 620; }
-.preference-options { width: 100%; max-width: 820px; }
+.preference-options { width: 100%; max-width: 920px; }
 .preference-row { display: flex; align-items: center; justify-content: space-between; gap: 20px; min-height: 38px; font-size: 14px; }
 .preference-row + .preference-row { margin-top: 8px; }
 .client-location { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; }

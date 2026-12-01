@@ -22,9 +22,7 @@ internal sealed record TimeoutSettings(
     int Recv = 5000);
 
 internal sealed record RoutingSettings(
-    [property: JsonPropertyName("use_default_private")] bool UseDefaultPrivate = true,
-    [property: JsonPropertyName("default_action")] string DefaultAction = "proxy",
-    bool Enabled = true);
+    [property: JsonPropertyName("use_default_private")] bool UseDefaultPrivate = true);
 
 internal sealed record ProxyRulesSettings(
     [property: JsonPropertyName("allowed_ports")] List<int>? AllowedPorts = null,
@@ -37,10 +35,9 @@ internal sealed record ProxyRulesSettings(
     public RoutingSettings EffectiveRouting => Routing ?? new RoutingSettings();
 }
 
-internal sealed record OverlaySettings(
-    bool Enabled = true,
-    string Position = "top-right",
-    [property: JsonPropertyName("account_email")] string AccountEmail = "");
+internal sealed record ExtensionSettings(
+    [property: JsonPropertyName("markdown_context_menu")] bool MarkdownContextMenu = true,
+    [property: JsonPropertyName("context_display")] bool ContextDisplay = true);
 
 internal sealed record SnowHaloProxyConfig(
     ProxyEndpointSettings Proxy,
@@ -54,7 +51,7 @@ internal sealed record SnowHaloProxyConfig(
     [property: JsonPropertyName("log_level")] string LogLevel = "info",
     [property: JsonPropertyName("traffic_logging")] bool TrafficLogging = true,
     [property: JsonPropertyName("unrestricted_sandbox")] bool UnrestrictedSandbox = true,
-    OverlaySettings? Overlay = null)
+    [property: JsonPropertyName("extensions")] ExtensionSettings? Extensions = null)
 {
     public static SnowHaloProxyConfig CreateDefault() => new(
         new ProxyEndpointSettings(),
@@ -68,7 +65,7 @@ internal sealed record SnowHaloProxyConfig(
         LogLevel: "info",
         TrafficLogging: true,
         UnrestrictedSandbox: true,
-        Overlay: new OverlaySettings());
+        Extensions: new ExtensionSettings());
 }
 
 internal sealed class ProxyConfigStore(string dataDirectory)
@@ -113,79 +110,6 @@ internal sealed class ProxyConfigStore(string dataDirectory)
     {
         var obj = new Dictionary<string, string?> { ["antigravityExecutable"] = antigravityExecutable };
         LocalFiles.WriteText(LaunchConfigPath, JsonSerializer.Serialize(obj, JsonOptions));
-    }
-
-    public SnowHaloProxyConfig UpdateOverlayEmail(string email)
-    {
-        var cfg = Read();
-        var next = cfg with { Overlay = (cfg.Overlay ?? new OverlaySettings()) with { AccountEmail = email } };
-        return Save(next);
-    }
-
-    public SnowHaloProxyConfig? TryImportAntigravityProxyConfig(string? antigravityExecutable)
-    {
-        var exe = antigravityExecutable ?? AntigravityDesktop.FindExecutable();
-        if (string.IsNullOrWhiteSpace(exe)) return null;
-        var configPath = Path.Combine(Path.GetDirectoryName(exe)!, "config.json");
-        if (!File.Exists(configPath)) return null;
-
-        var raw = LocalFiles.ReadText(configPath);
-        using var doc = JsonDocument.Parse(raw);
-        var root = doc.RootElement;
-        var current = Read();
-
-        var proxy = current.Proxy;
-        if (root.TryGetProperty("proxy", out var p) && p.ValueKind == JsonValueKind.Object)
-        {
-            proxy = proxy with
-            {
-                Enabled = true,
-                Type = p.TryGetProperty("type", out var t) ? (t.GetString() ?? "socks5").ToLowerInvariant() : proxy.Type,
-                Host = p.TryGetProperty("host", out var h) ? (h.GetString() ?? "127.0.0.1") : proxy.Host,
-                Port = p.TryGetProperty("port", out var pt) && pt.TryGetInt32(out var pv) ? pv : proxy.Port,
-                Username = p.TryGetProperty("username", out var u) ? (u.GetString() ?? "") : "",
-                Password = p.TryGetProperty("password", out var pw) ? (pw.GetString() ?? "") : ""
-            };
-        }
-
-        var fakeIp = current.FakeIp;
-        if (root.TryGetProperty("fake_ip", out var f) && f.ValueKind == JsonValueKind.Object)
-        {
-            fakeIp = new FakeIpSettings(
-                f.TryGetProperty("enabled", out var fe) && fe.GetBoolean(),
-                f.TryGetProperty("cidr", out var fc) ? (fc.GetString() ?? "198.18.0.0/15") : "198.18.0.0/15");
-        }
-
-        var rules = current.ProxyRules ?? new ProxyRulesSettings();
-        if (root.TryGetProperty("proxy_rules", out var pr) && pr.ValueKind == JsonValueKind.Object)
-        {
-            List<int>? ports = null;
-            if (pr.TryGetProperty("allowed_ports", out var ap) && ap.ValueKind == JsonValueKind.Array)
-                ports = ap.EnumerateArray().Where(x => x.TryGetInt32(out _)).Select(x => x.GetInt32()).ToList();
-            rules = rules with
-            {
-                AllowedPorts = ports ?? rules.EffectivePorts,
-                Ipv6Mode = pr.TryGetProperty("ipv6_mode", out var v6) ? (v6.GetString() ?? rules.Ipv6Mode) : rules.Ipv6Mode,
-                DnsMode = pr.TryGetProperty("dns_mode", out var dns) ? (dns.GetString() ?? rules.DnsMode) : rules.DnsMode,
-                UdpMode = pr.TryGetProperty("udp_mode", out var udp) ? (udp.GetString() ?? rules.UdpMode) : rules.UdpMode
-            };
-        }
-
-        return Save(current with { Proxy = proxy, FakeIp = fakeIp, ProxyRules = rules });
-    }
-
-    public static object InspectLegacyPatch(string? antigravityExecutable)
-    {
-        var exe = antigravityExecutable ?? AntigravityDesktop.FindExecutable();
-        if (string.IsNullOrWhiteSpace(exe))
-            return new { hasLegacyVersionDll = false, hasLegacyConfig = false, installDir = (string?)null };
-        var dir = Path.GetDirectoryName(exe)!;
-        return new
-        {
-            hasLegacyVersionDll = File.Exists(Path.Combine(dir, "version.dll")),
-            hasLegacyConfig = File.Exists(Path.Combine(dir, "config.json")),
-            installDir = dir
-        };
     }
 
     public static (string Type, string Host, int Port)? TryDetectSystemProxy()
@@ -233,7 +157,6 @@ internal sealed class ProxyConfigStore(string dataDirectory)
         var fake = cfg.FakeIp ?? new FakeIpSettings();
         var timeout = cfg.Timeout ?? new TimeoutSettings();
         var rules = cfg.ProxyRules ?? new ProxyRulesSettings();
-        var overlay = cfg.Overlay ?? new OverlaySettings();
         return cfg with
         {
             Proxy = p with { Type = type, Host = host, Port = port, Username = p.Username ?? "", Password = p.Password ?? "" },
@@ -252,11 +175,7 @@ internal sealed class ProxyConfigStore(string dataDirectory)
                 Ipv6Mode = rules.Ipv6Mode is "direct" or "block" ? rules.Ipv6Mode : "proxy",
                 UdpMode = rules.UdpMode is "block" ? "block" : "auto"
             },
-            Overlay = overlay with
-            {
-                Position = overlay.Position is "top-left" or "bottom-right" ? overlay.Position : "top-right",
-                AccountEmail = overlay.AccountEmail ?? ""
-            }
+            Extensions = cfg.Extensions ?? new ExtensionSettings()
         };
     }
 }
