@@ -20,7 +20,7 @@ internal sealed record OAuthTokenPair(
 internal static class OAuthClient
 {
     public const string DefaultClientId = "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com";
-    public const string DefaultClientSecret = "GOCSPX-K58FWR486LdLJ1mLB8sXC4z6qDA";
+    public const string DefaultClientSecret = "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";
     public const string AntigravityUserAgent = "antigravity/2.36.0 windows/amd64";
     private const string TokenEndpoint = "https://oauth2.googleapis.com/token";
     private const string AuthEndpoint = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -80,7 +80,7 @@ internal static class OAuthClient
             using var resp = await client.PostAsync(TokenEndpoint, body);
             var jsonText = await resp.Content.ReadAsStringAsync();
             if (!resp.IsSuccessStatusCode)
-                return (false, pair.AccessToken, $"OAuth 刷新失败 (HTTP {(int)resp.StatusCode})");
+                return (false, pair.AccessToken, $"OAuth 刷新失败 ({FormatOAuthError(resp.StatusCode, jsonText)})");
 
             using var doc = JsonDocument.Parse(jsonText);
             if (!doc.RootElement.TryGetProperty("access_token", out var atProp) || atProp.ValueKind != JsonValueKind.String)
@@ -207,7 +207,7 @@ internal static class OAuthClient
         using var tokenResp = await client.PostAsync(TokenEndpoint, tokenForm, ct);
         var tokenRaw = await tokenResp.Content.ReadAsStringAsync(ct);
         if (!tokenResp.IsSuccessStatusCode)
-            throw new UserError($"交换 OAuth 令牌失败 (HTTP {(int)tokenResp.StatusCode})。");
+            throw new UserError($"交换 OAuth 令牌失败 ({FormatOAuthError(tokenResp.StatusCode, tokenRaw)})。");
 
         using var tokenDoc = JsonDocument.Parse(tokenRaw);
         var tr = tokenDoc.RootElement;
@@ -291,4 +291,16 @@ internal static class OAuthClient
 
     private static string? GetStr(JsonObject? obj, string key) =>
         obj?[key] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
+
+    private static string FormatOAuthError(HttpStatusCode status, string body)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            if (doc.RootElement.TryGetProperty("error", out var err) && err.ValueKind == JsonValueKind.String)
+                return $"HTTP {(int)status}: {err.GetString()}";
+        }
+        catch { }
+        return $"HTTP {(int)status}";
+    }
 }
