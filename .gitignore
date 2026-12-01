@@ -1,0 +1,10 @@
+# Visual Studio / Build artifacts
+.vs/
+build/
+dist/
+**/bin/
+**/obj/
+src/Web/node_modules/
+src/Web/dist/
+*.user
+*.suo

@@ -1,0 +1,49 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0-windows10.0.19041.0</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <UseWPF>false</UseWPF>
+    <Version>1.0.0</Version>
+    <RepositoryUrl>https://github.com/SnowLuma/SnowHalo</RepositoryUrl>
+    <InstallerId>8E4B7C19-5A2D-4F6B-9E31-7D2C8A1F4B90</InstallerId>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Platforms>x64;ARM64</Platforms>
+    <ApplicationIcon>..\..\assets\brand\favicon.ico</ApplicationIcon>
+    <NativeArchitecture Condition="'$(RuntimeIdentifier)' == 'win-arm64' or '$(Platform)' == 'ARM64'">arm64</NativeArchitecture>
+    <NativeArchitecture Condition="'$(NativeArchitecture)' == ''">x64</NativeArchitecture>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">win-$(NativeArchitecture)</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <PublishReferencesDocumentationFiles>false</PublishReferencesDocumentationFiles>
+    <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
+  </PropertyGroup>
+  <ItemGroup>
+    <AssemblyMetadata Include="InstallerId" Value="$(InstallerId)" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3719.77" />
+    <Content Include="$(ApplicationIcon)" Link="favicon.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="BuildDesktopComponents" BeforeTargets="AssignTargetPaths" Condition="'$(DesignTimeBuild)' != 'true'">
+    <Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\..\..\scripts\Build-Components.ps1&quot; -Architecture $(NativeArchitecture) -Configuration $(Configuration)" />
+    <ItemGroup>
+      <_WebAsset Include="..\Web\dist\**\*" />
+      <Content Include="@(_WebAsset)" Link="wwwroot\%(_WebAsset.RecursiveDir)%(_WebAsset.Filename)%(_WebAsset.Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+      <Content Include="..\..\build\native-$(NativeArchitecture)\$(Configuration)\SnowHaloLauncher.exe" Link="SnowHaloLauncher.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+      <Content Include="..\..\build\native-$(NativeArchitecture)\$(Configuration)\SnowHaloShell.dll" Link="SnowHaloShell.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
+  <Target Name="WriteInstallerMetadata" AfterTargets="Publish">
+    <ItemGroup>
+      <_InstallerMetadata Include="#define AppVersion &quot;$(Version)&quot;" />
+      <_InstallerMetadata Include="#define AppId &quot;$(InstallerId)&quot;" />
+      <_InstallerMetadata Include="#define RepositoryUrl &quot;$(RepositoryUrl)&quot;" />
+    </ItemGroup>
+    <WriteLinesToFile File="$(PublishDir)AppInfo.iss" Lines="@(_InstallerMetadata)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+  </Target>
+  <Target Name="RemoveUnusedWebView2WpfReference" BeforeTargets="ResolveAssemblyReferences">
+    <ItemGroup>
+      <Reference Remove="@(Reference)" Condition="'%(Reference.Filename)' == 'Microsoft.Web.WebView2.Wpf'" />
+    </ItemGroup>
+  </Target>
+</Project>

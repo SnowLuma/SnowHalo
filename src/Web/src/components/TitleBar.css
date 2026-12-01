@@ -1,0 +1,86 @@
+.topbar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 37px;
+  padding-left: 16px;
+  -webkit-app-region: drag;
+  app-region: drag;
+  user-select: none;
+}
+.brand {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 670;
+  letter-spacing: .012em;
+  white-space: nowrap;
+}
+.brand-icon { display: block; flex: none; object-fit: contain; }
+.window-controls {
+  align-self: center;
+  display: flex;
+  padding-right: 4px;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+.caption-button {
+  display: grid;
+  place-items: center;
+  width: 39px;
+  height: 29px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  color: var(--muted);
+  background: transparent;
+  cursor: default;
+}
+.caption-button:hover { color: var(--text); background: var(--hover); }
+.caption-button:active { background: #ffffff85; }
+.caption-button:focus-visible { outline-offset: -4px; }
+.caption-close:hover { background: #a92e39; color: white; }
+.caption-close:active { background: #822732; }
+.caption-button span { position: relative; display: block; width: 12px; height: 12px; }
+.caption-minimize span::before, .caption-close span::before, .caption-close span::after {
+  content: "";
+  position: absolute;
+  inset: 5px 0 auto;
+  border-top: 1px solid currentColor;
+}
+.caption-maximize span::before {
+  content: "";
+  position: absolute;
+  inset: 1px;
+  border: 1px solid currentColor;
+}
+.caption-maximize.is-maximized span::before { inset: 3px 3px 0 0; }
+.caption-maximize.is-maximized span::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 3px 3px;
+  border-top: 1px solid currentColor;
+  border-right: 1px solid currentColor;
+}
+.caption-close span::before { transform: rotate(45deg); }
+.caption-close span::after { transform: rotate(-45deg); }
+
+.settings-link {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  color: var(--muted);
+  background: none;
+  border: 0;
+  padding: 4px 9px;
+  margin-right: 10px;
+  font-size: 12px;
+  border-radius: 4px;
+}
+.settings-link span { font: 14px "Segoe Fluent Icons", "Segoe MDL2 Assets"; }
+.settings-link:hover, .settings-link[aria-pressed=true] { background: var(--hover); color: var(--text); }

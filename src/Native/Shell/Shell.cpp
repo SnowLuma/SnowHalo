@@ -1,0 +1,159 @@
+#include "Shell.h"
+#include "HookEngine.h"
+#include "ProcessHook.h"
+#include "ProxyHook.h"
+#include "InAppOverlay.h"
+#include "../Common/ProxyConfig.h"
+#include "../Common/ProxyLogger.h"
+
+#include <objbase.h>
+#include <string>
+
+namespace {
+constexpr wchar_t SinkClass[] = L"SnowHalo.Shell.Events";
+constexpr wchar_t SinkTitle[] = L"SnowHalo.Shell.Main";
+
+HMODULE g_selfModule = nullptr;
+HANDLE g_workerThread = nullptr;
+HWND g_sink = nullptr;
+HWND g_mainWindow = nullptr;
+HWINEVENTHOOK g_objectHook = nullptr;
+SnowHalo::ProxyConfig g_config;
+SnowHalo::InAppOverlay g_overlay;
+
+bool OwnedBySelf(HWND hwnd) {
+    DWORD owner{};
+    return hwnd && GetWindowThreadProcessId(hwnd, &owner) && owner == GetCurrentProcessId();
+}
+
+struct Search { HWND main{}; };
+BOOL CALLBACK FindWindows(HWND hwnd, LPARAM param) {
+    if (!OwnedBySelf(hwnd)) return TRUE;
+    auto& result = *reinterpret_cast<Search*>(param);
+    wchar_t cls[100]{};
+    GetClassNameW(hwnd, cls, ARRAYSIZE(cls));
+    if (!wcscmp(cls, L"Chrome_WidgetWin_1") && !GetWindow(hwnd, GW_OWNER) && GetWindowTextLengthW(hwnd) &&
+        (!result.main || (!IsWindowVisible(result.main) && IsWindowVisible(hwnd)))) {
+        result.main = hwnd;
+    }
+    return TRUE;
+}
+
+void Discover() {
+    Search found;
+    EnumWindows(FindWindows, reinterpret_cast<LPARAM>(&found));
+    if (g_mainWindow != found.main) {
+        g_overlay.Reset();
+        g_mainWindow = found.main;
+    }
+    if (g_mainWindow) {
+        g_overlay.Apply(g_mainWindow, g_config);
+    }
+}
+
+void CALLBACK OnWindow(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG object, LONG child, DWORD, DWORD) {
+    if (!hwnd || object != OBJID_WINDOW || child != CHILDID_SELF) return;
+    if (hwnd != g_mainWindow) {
+        if (event == EVENT_OBJECT_SHOW && GetAncestor(hwnd, GA_ROOT) == hwnd &&
+            (!g_mainWindow || !IsWindowVisible(g_mainWindow))) {
+            Discover();
+        }
+        return;
+    }
+    if (event == EVENT_OBJECT_DESTROY) {
+        g_mainWindow = nullptr;
+        g_overlay.Reset();
+    } else if (event == EVENT_OBJECT_SHOW) {
+        Discover();
+    }
+}
+
+void ReloadAndBroadcast() {
+    g_config = SnowHalo::LoadProxyConfig();
+    SnowHalo::ProxyLogger::SetLevel(g_config.logLevel);
+    SnowHalo::ProcessHook::UpdateConfig(g_config);
+    SnowHalo::ProxyHook::UpdateConfig(g_config);
+    Discover();
+}
+
+LRESULT CALLBACK SinkProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_COPYDATA) {
+        auto copy = reinterpret_cast<const COPYDATASTRUCT*>(lp);
+        if (copy && copy->dwData == SnowHaloUpdateTag) {
+            ReloadAndBroadcast();
+            return TRUE;
+        }
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+void Cleanup() {
+    if (g_objectHook) UnhookWinEvent(g_objectHook);
+    g_overlay.Reset();
+    if (g_sink) DestroyWindow(g_sink);
+    UnregisterClassW(SinkClass, g_selfModule);
+}
+
+DWORD WINAPI ShellThread(LPVOID) {
+    if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 0;
+    WNDCLASSW cls{};
+    cls.lpfnWndProc = SinkProc;
+    cls.hInstance = g_selfModule;
+    cls.lpszClassName = SinkClass;
+    if (RegisterClassW(&cls)) {
+        g_sink = CreateWindowExW(WS_EX_TOOLWINDOW, SinkClass, SinkTitle, WS_POPUP,
+                                 0, 0, 0, 0, nullptr, nullptr, g_selfModule, nullptr);
+        if (g_sink) {
+            DWORD pid = GetCurrentProcessId();
+            g_objectHook = SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_SHOW,
+                                           nullptr, OnWindow, pid, 0, WINEVENT_OUTOFCONTEXT);
+            Discover();
+            if (HANDLE ready = OpenEventW(EVENT_MODIFY_STATE, FALSE, L"Local\\SnowHalo.Ready")) {
+                SetEvent(ready);
+                CloseHandle(ready);
+            }
+            MSG msg;
+            while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+    Cleanup();
+    CoUninitialize();
+    return 0;
+}
+
+bool IsMainAntigravityBrowserProcess() {
+    wchar_t path[MAX_PATH]{};
+    DWORD len = GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
+    std::wstring exe(path, len);
+    auto slash = exe.find_last_of(L"\\/");
+    std::wstring base = slash == std::wstring::npos ? exe : exe.substr(slash + 1);
+    if (_wcsicmp(base.c_str(), L"Antigravity.exe") != 0) return false;
+    const wchar_t* cmd = GetCommandLineW();
+    if (!cmd) return true;
+    return !wcsstr(cmd, L"--type=") && !wcsstr(cmd, L"--import=");
+}
+} // namespace
+
+BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
+    if (reason == DLL_PROCESS_ATTACH) {
+        DisableThreadLibraryCalls(module);
+        g_selfModule = module;
+        g_config = SnowHalo::LoadProxyConfig();
+        SnowHalo::ProxyLogger::Init(g_config.logLevel);
+        SnowHalo::HookEngine::Init(module);
+        SnowHalo::ProcessHook::Register(module, g_config);
+        SnowHalo::ProxyHook::Register(g_config);
+        SnowHalo::HookEngine::InstallAll();
+
+        if (IsMainAntigravityBrowserProcess()) {
+            g_workerThread = CreateThread(nullptr, 0, ShellThread, nullptr, 0, nullptr);
+        }
+    } else if (reason == DLL_PROCESS_DETACH) {
+        if (!reserved && g_sink) PostMessageW(g_sink, WM_QUIT, 0, 0);
+        if (g_workerThread) CloseHandle(g_workerThread);
+    }
+    return TRUE;
+}
