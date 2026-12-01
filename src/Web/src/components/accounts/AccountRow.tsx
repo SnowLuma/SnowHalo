@@ -76,7 +76,9 @@ export function AccountRow({
         </div>
       </div>
 
-      {acc.quota && acc.quota.models.length > 0 && <QuotaBars models={acc.quota.models} />}
+      {acc.quota && (acc.quota.pools?.length || acc.quota.models.length > 0) && (
+        <QuotaBars quota={acc.quota} />
+      )}
     </div>
   );
 }

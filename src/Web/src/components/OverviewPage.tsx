@@ -98,6 +98,7 @@ export function OverviewPage({
               <button type="button" className="profile-field-link mono" onClick={() => onNavigateTab('accounts')}>
                 {liveAccount.email ?? '未登录'}
                 {currentAcc?.quota ? ` · ${currentAcc.quota.tier}` : ''}
+                {` · ${accounts.length} 个账号`}
               </button>
             </dd>
           </div>

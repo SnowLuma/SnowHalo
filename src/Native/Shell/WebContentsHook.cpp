@@ -86,6 +86,7 @@ const std::string& HookScript() {
     const proxyConfigPath = process.env.SNOWHALO_CONFIG_PATH || path.join(dataDir, 'proxy-config.json');
     const geminiConfigPath = path.join(os.homedir(), '.gemini', 'config', 'config.json');
     const conversationsDir = path.join(os.homedir(), '.gemini', 'antigravity', 'conversations');
+    const contextCachePath = path.join(dataDir, 'context-cache.json');
 
     const readJsonSafe = (p) => {
       try {
@@ -201,6 +202,24 @@ const std::string& HookScript() {
         }
       } catch (_) {}
     };
+
+    const saveContextCache = (msg) => {
+      if (!msg || !msg.cascadeId) return;
+      try {
+        const cache = readJsonSafe(contextCachePath);
+        cache[msg.cascadeId] = {
+          used: Number(msg.used || 0),
+          max: Number(msg.max || 0),
+          model: typeof msg.model === 'string' ? msg.model : '',
+          title: typeof msg.title === 'string' ? msg.title : '',
+          updatedAt: Date.now()
+        };
+        const entries = Object.entries(cache)
+          .sort((a, b) => ((b[1] && b[1].updatedAt) || 0) - ((a[1] && a[1].updatedAt) || 0))
+          .slice(0, 30);
+        writeJsonSafe(contextCachePath, Object.fromEntries(entries));
+      } catch (_) {}
+    };
 )JS") + std::string(R"JS(
     function snowhaloPageBootstrap() {
       if (window.__snowhaloPageWired) return;
@@ -263,6 +282,7 @@ const std::string& HookScript() {
         }
       ];
 
+      const DEFAULT_MAX_CONTEXT = 512000;
       let shState = {
         effectiveLevel: 'SNOWHALO_UNRESTRICTED',
         markdownMenu: true,
@@ -270,7 +290,12 @@ const std::string& HookScript() {
         contextSizes: {}
       };
       let csrfToken = '';
+      let lastCascadeId = '';
+      let activeModelName = '';
+      let activeModelMax = DEFAULT_MAX_CONTEXT;
+      const modelMaxByName = new Map();
       const usageByCascade = new Map();
+      const cachedSentKey = new Map();
       let summaryByCascade = {};
       let openPopover = null; // { kind: 'sandbox' | 'ctx', anchor: Element, cascadeId: string }
       let pollTimer = null;
@@ -291,12 +316,50 @@ const std::string& HookScript() {
         return '';
       };
 
+      const readFiberCascadeId = (node) => {
+        try {
+          let curEl = node;
+          for (let step = 0; curEl && step < 6; step++, curEl = curEl.parentElement) {
+            const fk = Object.keys(curEl).find((k) => k.startsWith('__reactFiber$') || k.startsWith('__reactProps$'));
+            if (!fk) continue;
+            let f = curEl[fk];
+            for (let depth = 0; f && depth < 16; depth++, f = f.return) {
+              const p = f.memoizedProps || f;
+              if (p && typeof p === 'object') {
+                const cand = p.cascadeId || p.conversationId || p.activeCascadeId;
+                if (typeof cand === 'string' && cand && cand !== 'conversation') return cand;
+              }
+            }
+          }
+        } catch (_) {}
+        return '';
+      };
+
       const getPaneCascadeId = (el) => {
-        const view = el && el.closest && el.closest('[data-testid="conversation-view"], [data-quotable-pane-cascade-id], [data-cascade-id]');
-        const cid = view
-          ? (view.getAttribute('data-quotable-pane-cascade-id') || view.getAttribute('data-cascade-id') || '')
-          : (new URLSearchParams(location.search).get('cascadeId') || '');
-        return cid && cid !== 'conversation' ? cid : '';
+        const direct = el && el.closest && (
+          el.closest('[data-quotable-pane-cascade-id]')?.getAttribute('data-quotable-pane-cascade-id') ||
+          el.closest('[data-cascade-id]')?.getAttribute('data-cascade-id')
+        );
+        if (direct && direct !== 'conversation') return direct;
+
+        const view = el && el.closest && el.closest('[data-testid="conversation-view"]');
+        if (view) {
+          const inner = view.querySelector('[data-quotable-pane-cascade-id], [data-cascade-id]');
+          const innerCid = inner && (inner.getAttribute('data-quotable-pane-cascade-id') || inner.getAttribute('data-cascade-id'));
+          if (innerCid && innerCid !== 'conversation') return innerCid;
+        }
+
+        const qs = new URLSearchParams(location.search).get('cascadeId') || '';
+        if (qs && qs !== 'conversation') return qs;
+
+        const hashMatch = (location.hash || '').match(/[?&#]cascadeId=([^&#]+)/);
+        if (hashMatch && hashMatch[1] && hashMatch[1] !== 'conversation') return decodeURIComponent(hashMatch[1]);
+
+        const fiberCid = readFiberCascadeId(el);
+        if (fiberCid) return fiberCid;
+
+        if (lastCascadeId && document.querySelectorAll('[data-sh-tools="1"]').length <= 1) return lastCascadeId;
+        return '';
       };
 
       const collectVisibleCascadeIds = () => {
@@ -308,13 +371,134 @@ const std::string& HookScript() {
         return [...ids];
       };
 
-      // Passively tap same-origin LanguageServer fetch calls to capture CSRF token and trigger refresh.
+      const detectFooterModelLabel = (toolsEl) => {
+        try {
+          const footer = toolsEl && toolsEl.closest ? toolsEl.closest('.agy-composer-footer') : document.querySelector('.agy-composer-footer');
+          if (!footer) return '';
+          for (const btn of footer.querySelectorAll('button, [role="button"]')) {
+            if (btn.closest('[data-sh-tools="1"]')) continue;
+            const txt = (btn.textContent || '').trim();
+            if (/Gemini|Claude|GPT/i.test(txt) && txt.length <= 48) return txt;
+          }
+        } catch (_) {}
+        return '';
+      };
+
+      const resolveModelMax = (modelLabel) => {
+        if (!modelLabel) return activeModelMax || DEFAULT_MAX_CONTEXT;
+        if (modelMaxByName.has(modelLabel)) return modelMaxByName.get(modelLabel);
+        const low = modelLabel.toLowerCase();
+        for (const [k, v] of modelMaxByName.entries()) {
+          if (low.includes(k.toLowerCase()) || k.toLowerCase().includes(low)) return v;
+        }
+        return activeModelMax || DEFAULT_MAX_CONTEXT;
+      };
+
+      const updateModelConfigs = (data) => {
+        try {
+          const cfgs = (data && data.clientModelConfigs) || (data && data.cascadeModelConfigData && data.cascadeModelConfigData.clientModelConfigs);
+          if (Array.isArray(cfgs)) {
+            for (const c of cfgs) {
+              const label = c && (c.label || c.modelOrAlias?.model || '');
+              const maxT = Number(c && (c.maxTokens || c.maxContextTokens || 0));
+              if (label && maxT > 0) modelMaxByName.set(label, maxT);
+            }
+          }
+          const def = data && (data.defaultOverrideModelConfig || data.cascadeModelConfigData?.defaultOverrideModelConfig);
+          const defAlias = def && (def.modelOrAlias?.model || def.modelOrAlias?.alias || '');
+          if (defAlias && modelMaxByName.has(defAlias)) {
+            activeModelName = defAlias;
+            activeModelMax = modelMaxByName.get(defAlias);
+          }
+        } catch (_) {}
+      };
+
+      const parseTokenGroups = (arr) => {
+        if (!Array.isArray(arr)) return [];
+        return arr.map((g) => ({
+          label: g.name || g.category || g.groupName || g.type || 'Context',
+          tokens: Number(g.numTokens ?? g.tokenCount ?? g.tokens ?? g.estimatedTokens ?? 0)
+        })).filter((g) => g.tokens > 0);
+      };
+)JS") + std::string(R"JS(
+      const extractUsageFromMetadata = (metas) => {
+        if (!Array.isArray(metas) || metas.length === 0) return null;
+        for (let i = metas.length - 1; i >= 0; i--) {
+          const cm = metas[i] && metas[i].chatModel;
+          if (!cm) continue;
+          const cwm = cm.contextWindowMetadata || {};
+          const uStats = cm.usage || {};
+          let used = Number(cwm.estimatedTokensUsed || 0);
+          if (used <= 0) {
+            used = Number(uStats.inputTokens || 0) + Number(uStats.cacheReadTokens || 0) + Number(uStats.cacheCreationInputTokens || 0);
+          }
+          const max = Number(cwm.maxContextTokens || 0);
+          const model = cm.modelDisplayName || cm.model || '';
+          const groups = parseTokenGroups(cwm.tokenBreakdown && cwm.tokenBreakdown.groups);
+          if (used > 0 || max > 0 || model) {
+            return { used, max, afterCompaction: 0, model, groups };
+          }
+        }
+        return null;
+      };
+
+      const recordCascadeUsage = (cid, parsed) => {
+        if (!cid || !parsed) return;
+        const max = parsed.max > 0 ? parsed.max : resolveModelMax(parsed.model);
+        const used = Math.max(0, Number(parsed.used || 0));
+        const model = parsed.model || activeModelName || '';
+        const summary = (summaryByCascade[cid] && summaryByCascade[cid].summary) || '';
+        if (model) activeModelName = model;
+        if (max > 0) activeModelMax = max;
+
+        usageByCascade.set(cid, {
+          cascadeId: cid,
+          summary,
+          model,
+          used,
+          max,
+          afterCompaction: Number(parsed.afterCompaction || 0),
+          groups: parsed.groups || []
+        });
+
+        const key = `${used}|${max}|${model}`;
+        if (cachedSentKey.get(cid) !== key && (used > 0 || max > 0)) {
+          cachedSentKey.set(cid, key);
+          sendCmd({ action: 'context-usage', cascadeId: cid, used, max, model, title: summary });
+        }
+      };
+
+      const inspectTrajectoryPayload = (cid, payload) => {
+        if (!cid || !payload) return false;
+        const traj = payload.trajectory || payload;
+        const usage = traj.contextWindowUsage || payload.contextWindowUsage;
+        if (usage && (Number(usage.estimatedTokensUsed || 0) > 0 || Number(usage.maxContextTokens || 0) > 0)) {
+          recordCascadeUsage(cid, {
+            used: Number(usage.estimatedTokensUsed || 0),
+            max: Number(usage.maxContextTokens || 0),
+            afterCompaction: Number(usage.estimatedAfterCompaction || 0),
+            model: '',
+            groups: parseTokenGroups(usage.tokenGroups)
+          });
+          return true;
+        }
+        const fromMeta = extractUsageFromMetadata(traj.generatorMetadata || payload.generatorMetadata);
+        if (fromMeta) {
+          recordCascadeUsage(cid, fromMeta);
+          return true;
+        }
+        return false;
+      };
+
+      // Passively tap same-origin LanguageServer fetch calls to capture CSRF token, cascadeId, and context metadata.
       const origFetch = window.fetch;
       if (typeof origFetch === 'function' && !origFetch.__snowhaloWrapped) {
         const wrappedFetch = function(input, init) {
           let isLs = false;
+          let url = '';
+          let reqCid = '';
           try {
-            const url = typeof input === 'string' ? input : (input && input.url) || '';
+            url = typeof input === 'string' ? input : (input && input.url) || '';
             isLs = url.indexOf('/exa.') !== -1 || url.indexOf('LanguageServerService') !== -1;
             if (isLs) {
               const hdrs = (init && init.headers) || (input && input.headers);
@@ -327,9 +511,35 @@ const std::string& HookScript() {
                   setTimeout(() => void refreshContextUsage(), 120);
                 }
               }
+              if (init && typeof init.body === 'string' && init.body.includes('cascadeId')) {
+                const parsedBody = JSON.parse(init.body);
+                if (parsedBody && typeof parsedBody.cascadeId === 'string' && parsedBody.cascadeId) {
+                  reqCid = parsedBody.cascadeId;
+                  lastCascadeId = reqCid;
+                }
+              }
             }
           } catch (_) {}
-          return origFetch.apply(this, arguments);
+          const p = origFetch.apply(this, arguments);
+          if (isLs && p && typeof p.then === 'function') {
+            p.then((resp) => {
+              if (!resp || !resp.ok || typeof resp.clone !== 'function') return;
+              const ct = (resp.headers && resp.headers.get && resp.headers.get('content-type')) || '';
+              if (!ct.includes('json')) return;
+              if (!/(GetCascadeTrajectory|GetAllCascadeTrajectories|GetCascadeModelConfigData|GetUserStatus)/.test(url)) return;
+              resp.clone().json().then((json) => {
+                if (!json || typeof json !== 'object') return;
+                if (url.includes('GetAllCascadeTrajectories') && json.trajectorySummaries) {
+                  summaryByCascade = json.trajectorySummaries;
+                } else if (url.includes('GetCascadeModelConfigData') || url.includes('GetUserStatus')) {
+                  updateModelConfigs(json);
+                } else if (reqCid && (url.includes('GetCascadeTrajectory') || url.includes('GetCascadeTrajectoryGeneratorMetadata'))) {
+                  if (inspectTrajectoryPayload(reqCid, json)) renderAllButtons();
+                }
+              }).catch(() => {});
+            }).catch(() => {});
+          }
+          return p;
         };
         wrappedFetch.__snowhaloWrapped = true;
         window.fetch = wrappedFetch;
@@ -351,35 +561,35 @@ const std::string& HookScript() {
       const refreshContextUsage = async (targetCid) => {
         if (!location.protocol.startsWith('http')) return;
         const cids = targetCid ? [targetCid] : collectVisibleCascadeIds();
-        if (cids.length === 0) return;
         try {
           const summariesResp = await rpcCall('GetAllCascadeTrajectories', {});
           summaryByCascade = (summariesResp && summariesResp.trajectorySummaries) || {};
         } catch (_) {}
 
+        if (cids.length === 0) {
+          renderAllButtons();
+          return;
+        }
+
         for (const cid of cids) {
           try {
             const trajResp = await rpcCall('GetCascadeTrajectory', {
               cascadeId: cid,
-              trajectoryVerbosity: 1
+              verbosity: 2,
+              trajectoryVerbosity: 2
             });
-            const usage = trajResp && trajResp.trajectory && trajResp.trajectory.contextWindowUsage;
-            if (usage) {
-              const used = Number(usage.estimatedTokensUsed || 0);
-              const max = Number(usage.maxContextTokens || 0);
-              const after = Number(usage.estimatedAfterCompaction || 0);
-              const groups = Array.isArray(usage.tokenGroups) ? usage.tokenGroups.map((g) => ({
-                label: g.category || g.name || g.groupName || 'Context',
-                tokens: Number(g.tokenCount || g.tokens || g.estimatedTokens || 0)
-              })).filter((g) => g.tokens > 0) : [];
-              usageByCascade.set(cid, {
-                cascadeId: cid,
-                summary: (summaryByCascade[cid] && summaryByCascade[cid].summary) || '',
-                used,
-                max,
-                afterCompaction: after,
-                groups
-              });
+            let ok = inspectTrajectoryPayload(cid, trajResp);
+            const totalMeta = Number(trajResp && trajResp.numTotalGeneratorMetadata || 0);
+            const loadedMeta = Array.isArray(trajResp?.trajectory?.generatorMetadata) ? trajResp.trajectory.generatorMetadata.length : 0;
+            if ((!ok || totalMeta > loadedMeta) && totalMeta > 0) {
+              try {
+                const gmResp = await rpcCall('GetCascadeTrajectoryGeneratorMetadata', {
+                  cascadeId: cid,
+                  generatorMetadataOffset: Math.max(0, totalMeta - 6),
+                  includeMessages: false
+                });
+                inspectTrajectoryPayload(cid, gmResp);
+              } catch (_) {}
             }
           } catch (_) {}
         }
@@ -412,67 +622,98 @@ const std::string& HookScript() {
           .agy-composer-footer [data-testid="permissions-selector-trigger"] { display: none !important; }
           .sh-tools { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
           .sh-sb-btn {
-            display: inline-flex; align-items: center; gap: 5px; height: 28px;
-            padding: 0 8px; border: 0; border-radius: 9999px; background: transparent;
-            color: var(--color-secondary-foreground, currentColor); font-size: 12.5px; font-weight: 500;
+            display: inline-flex; align-items: center; gap: 5px; height: 26px;
+            padding: 0 8px; border: 0; border-radius: 6px; background: transparent;
+            color: var(--color-muted-foreground, var(--color-secondary-foreground, currentColor));
+            font-family: inherit; font-size: 12px; font-weight: 500;
             line-height: 1; white-space: nowrap; cursor: pointer; user-select: none;
-            transition: background-color 120ms ease, color 120ms ease, opacity 120ms ease;
-            opacity: .86;
+            transition: background-color 120ms ease, color 120ms ease;
           }
           .sh-sb-btn:hover, .sh-sb-btn[aria-expanded="true"] {
-            background: rgba(128, 148, 160, 0.16); opacity: 1;
+            background: var(--color-accent, rgba(128, 128, 128, 0.14));
+            color: var(--color-foreground, currentColor);
           }
-          .sh-sb-btn.is-unrestricted { color: #2dd4bf; opacity: .96; }
+          .sh-sb-btn.is-unrestricted {
+            color: var(--color-foreground, currentColor);
+          }
           .sh-ctx-btn {
             display: inline-flex; align-items: center; justify-content: center;
-            width: 28px; height: 28px; padding: 0; border: 0; border-radius: 9999px;
-            background: transparent; cursor: pointer; user-select: none;
-            transition: background-color 120ms ease, transform 120ms ease;
+            width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px;
+            background: transparent; color: var(--color-muted-foreground, currentColor);
+            cursor: pointer; user-select: none;
+            transition: background-color 120ms ease, color 120ms ease;
           }
           .sh-ctx-btn:hover, .sh-ctx-btn[aria-expanded="true"] {
-            background: rgba(128, 148, 160, 0.16);
+            background: var(--color-accent, rgba(128, 128, 128, 0.14));
+            color: var(--color-foreground, currentColor);
           }
           .sh-popover {
-            position: fixed; z-index: 1000001; min-width: 224px; max-width: 310px;
-            padding: 6px; border-radius: 10px;
-            border: 1px solid rgba(148, 163, 184, 0.24);
-            background: rgba(24, 28, 34, 0.94); color: #e8eef3;
-            backdrop-filter: blur(18px);
-            box-shadow: 0 12px 32px rgba(0, 0, 0, 0.34);
-            font-family: "Segoe UI Variable Text", "Microsoft YaHei UI", system-ui, sans-serif;
+            position: fixed; z-index: 1000001; min-width: 236px; max-width: 312px;
+            padding: 5px; border-radius: 10px;
+            border: 1px solid var(--color-border, rgba(255, 255, 255, 0.1));
+            background: var(--color-popover, #181a1f);
+            color: var(--color-popover-foreground, rgba(244, 244, 245, 0.94));
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+            font-family: inherit;
             font-size: 12px;
           }
           .sh-popover.is-light {
-            background: rgba(248, 251, 252, 0.96); color: #1c2832;
-            border-color: rgba(51, 76, 96, 0.22);
-            box-shadow: 0 12px 30px rgba(25, 47, 53, 0.16);
+            background: var(--color-popover, #ffffff);
+            color: var(--color-popover-foreground, #18181b);
+            border-color: var(--color-border, rgba(0, 0, 0, 0.1));
+            box-shadow: 0 10px 28px rgba(0, 0, 0, 0.14);
           }
           .sh-pop-head {
             display: flex; align-items: center; justify-content: space-between;
-            gap: 8px; padding: 6px 8px 8px; font-size: 11.5px; opacity: .72;
-            border-bottom: 1px solid rgba(148, 163, 184, 0.18); margin-bottom: 4px;
+            gap: 8px; padding: 5px 8px 7px; font-size: 11.5px;
+            color: var(--color-muted-foreground, rgba(161, 161, 170, 0.9));
+            border-bottom: 1px solid var(--color-border, rgba(255, 255, 255, 0.08));
+            margin-bottom: 4px;
+          }
+          .sh-popover.is-light .sh-pop-head {
+            color: var(--color-muted-foreground, #71717a);
+            border-bottom-color: var(--color-border, rgba(0, 0, 0, 0.08));
           }
           .sh-opt {
             display: flex; align-items: center; justify-content: space-between; gap: 10px;
-            width: 100%; padding: 7px 9px; border: 0; border-radius: 7px;
-            background: transparent; color: inherit; text-align: left; cursor: pointer;
+            width: 100%; padding: 6px 8px; border: 0; border-radius: 6px;
+            background: transparent; color: inherit; font-family: inherit;
+            text-align: left; cursor: pointer;
           }
-          .sh-opt:hover { background: rgba(128, 148, 160, 0.16); }
-          .sh-opt.is-active { background: rgba(45, 212, 191, 0.14); }
+          .sh-opt:hover { background: var(--color-accent, rgba(128, 128, 128, 0.14)); }
+          .sh-opt.is-active { background: var(--color-accent, rgba(128, 128, 128, 0.16)); }
           .sh-opt-main { display: grid; gap: 1px; min-width: 0; }
-          .sh-opt-main strong { font-size: 12.5px; font-weight: 560; }
-          .sh-opt-main small { font-size: 11px; opacity: .68; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-          .sh-ctx-summary { padding: 8px; display: grid; gap: 8px; }
-          .sh-ctx-bar { height: 5px; border-radius: 999px; background: rgba(148, 163, 184, 0.2); overflow: hidden; }
+          .sh-opt-main strong { font-size: 12px; font-weight: 550; }
+          .sh-opt-main small {
+            font-size: 11px; color: var(--color-muted-foreground, rgba(161, 161, 170, 0.85));
+            white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+          }
+          .sh-ctx-summary { padding: 6px 8px 8px; display: grid; gap: 8px; }
+          .sh-ctx-kv { display: grid; gap: 4px; }
+          .sh-ctx-kv-row {
+            display: flex; align-items: center; justify-content: space-between; gap: 12px;
+            font-size: 11.5px;
+          }
+          .sh-ctx-kv-row > span:first-child {
+            color: var(--color-muted-foreground, rgba(161, 161, 170, 0.88));
+          }
+          .sh-ctx-bar {
+            height: 4px; border-radius: 999px;
+            background: var(--color-muted, rgba(128, 128, 128, 0.22));
+            overflow: hidden;
+          }
           .sh-ctx-bar > span { display: block; height: 100%; border-radius: 999px; transition: width 220ms ease; }
-          .sh-mono { font-family: "Cascadia Code", Consolas, monospace; font-variant-numeric: tabular-nums; }
+          .sh-mono { font-family: var(--font-mono, ui-monospace, SFMono-Regular, Consolas, monospace); font-variant-numeric: tabular-nums; }
         `;
         (document.head || document.documentElement).appendChild(style);
       };
 
       const isLightTheme = () => {
         try {
-          const scheme = document.documentElement.style.colorScheme;
+          const root = document.documentElement;
+          if (root.classList.contains('dark')) return false;
+          if (root.classList.contains('light')) return true;
+          const scheme = root.style.colorScheme || getComputedStyle(root).colorScheme;
           if (scheme === 'light') return true;
           if (scheme === 'dark') return false;
           const bg = getComputedStyle(document.body).backgroundColor;
@@ -492,38 +733,28 @@ const std::string& HookScript() {
         return String(Math.round(n));
       };
 
-      const fmtBytes = (b) => b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1024)) + ' KB';
+      const fmtExact = (n) => Number.isFinite(n) && n > 0 ? Math.round(n).toLocaleString('en-US') : '0';
 
-      const getContextDisplayData = (cascadeId) => {
-        if (!cascadeId) {
-          return { pct: 0, title: '新会话', subtitle: '当前暂无对话上下文', afterCompaction: 0, groups: [], path: '' };
-        }
-        const live = usageByCascade.get(cascadeId);
-        const disk = shState.contextSizes && shState.contextSizes[cascadeId];
-        if (live && live.max > 0) {
-          const pct = Math.min(100, Math.max(0, Math.round((live.used / live.max) * 100)));
-          return {
-            pct,
-            title: live.summary || cascadeId.slice(0, 8),
-            subtitle: `${fmtTokens(live.used)} / ${fmtTokens(live.max)} tokens`,
-            afterCompaction: live.afterCompaction || 0,
-            groups: live.groups || [],
-            path: disk ? disk.path : ''
-          };
-        }
-        const sumTitle = (summaryByCascade[cascadeId] && summaryByCascade[cascadeId].summary) || cascadeId.slice(0, 8);
-        if (disk && disk.bytes > 0) {
-          const approxPct = Math.min(100, Math.max(1, Math.round((disk.bytes / (20 * 1024 * 1024)) * 100)));
-          return {
-            pct: approxPct,
-            title: sumTitle,
-            subtitle: `会话记录 ${fmtBytes(disk.bytes)}`,
-            afterCompaction: 0,
-            groups: [],
-            path: disk.path || ''
-          };
-        }
-        return { pct: 0, title: sumTitle, subtitle: '0 tokens', afterCompaction: 0, groups: [], path: '' };
+      const getContextDisplayData = (cascadeId, anchorEl) => {
+        const footerModel = detectFooterModelLabel(anchorEl);
+        const live = cascadeId ? usageByCascade.get(cascadeId) : null;
+        const model = (live && live.model) || footerModel || activeModelName || '';
+        const max = (live && live.max > 0) ? live.max : resolveModelMax(model);
+        const used = live ? Math.max(0, Number(live.used || 0)) : 0;
+        const pct = max > 0 ? Math.min(100, Math.max(0, Math.round((used / max) * 100))) : 0;
+        const title = (live && live.summary)
+          || (cascadeId && summaryByCascade[cascadeId] && summaryByCascade[cascadeId].summary)
+          || (cascadeId ? cascadeId.slice(0, 8) : '当前会话');
+        return {
+          pct,
+          used,
+          max,
+          model,
+          title,
+          subtitle: `${fmtTokens(used)} / ${fmtTokens(max)}`,
+          afterCompaction: (live && live.afterCompaction) || 0,
+          groups: (live && live.groups) || []
+        };
       };
 
       const closePopover = () => {
@@ -532,10 +763,10 @@ const std::string& HookScript() {
         openPopover = null;
         document.querySelectorAll('.sh-sb-btn, .sh-ctx-btn').forEach((el) => el.setAttribute('aria-expanded', 'false'));
       };
-
+)JS") + std::string(R"JS(
       const positionPopover = (pop, anchor) => {
         const rect = anchor.getBoundingClientRect();
-        const pw = pop.offsetWidth || 240;
+        const pw = pop.offsetWidth || 248;
         const ph = pop.offsetHeight || 220;
         const left = Math.max(8, Math.min(rect.right - pw, window.innerWidth - pw - 8));
         const top = rect.top > ph + 16 ? rect.top - ph - 8 : Math.min(window.innerHeight - ph - 8, rect.bottom + 8);
@@ -554,7 +785,7 @@ const std::string& HookScript() {
 
         const head = document.createElement('div');
         head.className = 'sh-pop-head';
-        head.innerHTML = '<span>沙箱与权限预设</span><span>SnowHalo</span>';
+        head.innerHTML = '<span>运行权限</span><span>SnowHalo</span>';
         pop.appendChild(head);
 
         for (const lvl of LEVELS) {
@@ -562,7 +793,7 @@ const std::string& HookScript() {
           const btn = document.createElement('button');
           btn.type = 'button';
           btn.className = 'sh-opt' + (active ? ' is-active' : '');
-          btn.innerHTML = `<span class="sh-opt-main"><strong>${lvl.label}</strong><small>${lvl.desc}</small></span>${active ? '<span style="color:#2dd4bf;font-weight:700;">✓</span>' : ''}`;
+          btn.innerHTML = `<span class="sh-opt-main"><strong>${lvl.label}</strong><small>${lvl.desc}</small></span>${active ? '<span style="color:var(--color-primary,#60a5fa);font-weight:600;">✓</span>' : ''}`;
           btn.onclick = (ev) => {
             ev.stopPropagation();
             shState.effectiveLevel = lvl.id;
@@ -577,28 +808,53 @@ const std::string& HookScript() {
         positionPopover(pop, anchor);
       };
 
-      const fillContextPopover = (pop, cid) => {
-        const info = getContextDisplayData(cid);
-        const strokeColor = info.pct >= 85 ? '#f43f5e' : info.pct >= 60 ? '#f59e0b' : '#2dd4bf';
+      const getAccentColor = (pct) => {
+        if (pct >= 90) return '#ef4444';
+        if (pct >= 70) return '#f59e0b';
+        return 'var(--color-primary, #60a5fa)';
+      };
+
+      const fillContextPopover = (pop, cid, anchorEl) => {
+        const info = getContextDisplayData(cid, anchorEl);
+        const strokeColor = getAccentColor(info.pct);
         pop.innerHTML = '';
 
         const head = document.createElement('div');
         head.className = 'sh-pop-head';
-        head.innerHTML = `<span>当前会话上下文</span><span class="sh-mono">${info.pct}%</span>`;
+        head.innerHTML = `<span>模型上下文</span><span class="sh-mono">${info.pct}%</span>`;
         pop.appendChild(head);
 
         const body = document.createElement('div');
         body.className = 'sh-ctx-summary';
+
         const titleEl = document.createElement('div');
         titleEl.style.cssText = 'font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
-        titleEl.textContent = info.title;
+        titleEl.textContent = info.model ? `${info.title} · ${info.model}` : info.title;
+        titleEl.title = titleEl.textContent;
         body.appendChild(titleEl);
 
-        const subEl = document.createElement('div');
-        subEl.className = 'sh-mono';
-        subEl.style.cssText = 'font-size:11.5px;opacity:.78;';
-        subEl.textContent = info.subtitle + (info.afterCompaction > 0 ? ` · 压缩后 ~${fmtTokens(info.afterCompaction)}` : '');
-        body.appendChild(subEl);
+        const kv = document.createElement('div');
+        kv.className = 'sh-ctx-kv';
+        const mkKv = (label, valText, titleText) => {
+          const r = document.createElement('div');
+          r.className = 'sh-ctx-kv-row';
+          const l = document.createElement('span');
+          l.textContent = label;
+          const v = document.createElement('span');
+          v.className = 'sh-mono';
+          v.style.fontWeight = '600';
+          v.textContent = valText;
+          if (titleText) v.title = titleText;
+          r.appendChild(l);
+          r.appendChild(v);
+          return r;
+        };
+        kv.appendChild(mkKv('当前上下文', `${fmtTokens(info.used)}`, `${fmtExact(info.used)} tokens`));
+        kv.appendChild(mkKv('最大上下文', `${fmtTokens(info.max)}`, `${fmtExact(info.max)} tokens`));
+        if (info.afterCompaction > 0) {
+          kv.appendChild(mkKv('压缩后预估', `~${fmtTokens(info.afterCompaction)}`, `${fmtExact(info.afterCompaction)} tokens`));
+        }
+        body.appendChild(kv);
 
         const bar = document.createElement('div');
         bar.className = 'sh-ctx-bar';
@@ -607,11 +863,17 @@ const std::string& HookScript() {
 
         if (info.groups.length > 0) {
           const grpWrap = document.createElement('div');
-          grpWrap.style.cssText = 'display:grid;gap:3px;padding-top:2px;';
+          grpWrap.style.cssText = 'display:grid;gap:3px;padding-top:3px;border-top:1px solid var(--color-border, rgba(255,255,255,0.08));';
           for (const g of info.groups.slice(0, 5)) {
             const row = document.createElement('div');
             row.style.cssText = 'display:flex;justify-content:space-between;font-size:11px;opacity:.78;';
-            row.innerHTML = `<span>${g.label}</span><span class="sh-mono">${fmtTokens(g.tokens)}</span>`;
+            const nameEl = document.createElement('span');
+            nameEl.textContent = g.label;
+            const valEl = document.createElement('span');
+            valEl.className = 'sh-mono';
+            valEl.textContent = fmtTokens(g.tokens);
+            row.appendChild(nameEl);
+            row.appendChild(valEl);
             grpWrap.appendChild(row);
           }
           body.appendChild(grpWrap);
@@ -625,14 +887,14 @@ const std::string& HookScript() {
         const cid = getPaneCascadeId(anchor);
         openPopover = { kind: 'ctx', anchor, cascadeId: cid };
         anchor.setAttribute('aria-expanded', 'true');
-        if (cid) void refreshContextUsage(cid);
+        void refreshContextUsage(cid || undefined);
         sendCmd({ action: 'sync' });
 
         const pop = document.createElement('div');
         pop.id = 'snowhalo-popover';
         pop.className = 'sh-popover' + (isLightTheme() ? ' is-light' : '');
         pop.style.minWidth = '248px';
-        fillContextPopover(pop, cid);
+        fillContextPopover(pop, cid, anchor);
 
         document.body.appendChild(pop);
         positionPopover(pop, anchor);
@@ -646,18 +908,18 @@ const std::string& HookScript() {
         if (sbBtn) {
           sbBtn.className = 'sh-sb-btn' + (current.id === 'SNOWHALO_UNRESTRICTED' ? ' is-unrestricted' : '');
           sbBtn.title = `SnowHalo 沙箱等级：${current.label}（点击切换）`;
-          sbBtn.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg><span>${current.label}</span><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="opacity:.65"><polyline points="6 9 12 15 18 9"/></svg>`;
+          sbBtn.innerHTML = `<svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg><span>${current.label}</span><svg width="10.5" height="10.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="opacity:.65"><polyline points="6 9 12 15 18 9"/></svg>`;
         }
 
         if (ctxBtn) {
           ctxBtn.style.display = shState.contextDisplay === false ? 'none' : 'inline-flex';
-          const info = getContextDisplayData(getPaneCascadeId(tools));
-          const r = 8;
+          const info = getContextDisplayData(getPaneCascadeId(tools), tools);
+          const r = 7.5;
           const circ = 2 * Math.PI * r;
           const dashOffset = circ * (1 - Math.min(100, Math.max(0, info.pct)) / 100);
-          const color = info.pct >= 85 ? '#f43f5e' : info.pct >= 60 ? '#f59e0b' : '#2dd4bf';
-          ctxBtn.title = `上下文占用 ${info.pct}%（${info.subtitle}）`;
-          ctxBtn.innerHTML = `<svg width="20" height="20" viewBox="0 0 22 22" style="transform:rotate(-90deg)"><circle cx="11" cy="11" r="${r}" fill="none" stroke="currentColor" stroke-opacity="0.22" stroke-width="2.4"/><circle cx="11" cy="11" r="${r}" fill="none" stroke="${color}" stroke-width="2.4" stroke-linecap="round" stroke-dasharray="${circ.toFixed(2)}" stroke-dashoffset="${dashOffset.toFixed(2)}"/></svg>`;
+          const color = getAccentColor(info.pct);
+          ctxBtn.title = `模型上下文 ${info.pct}%（${info.subtitle}）`;
+          ctxBtn.innerHTML = `<svg width="18" height="18" viewBox="0 0 20 20" style="transform:rotate(-90deg)"><circle cx="10" cy="10" r="${r}" fill="none" stroke="currentColor" stroke-opacity="0.2" stroke-width="2.2"/><circle cx="10" cy="10" r="${r}" fill="none" stroke="${color}" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="${circ.toFixed(2)}" stroke-dashoffset="${dashOffset.toFixed(2)}"/></svg>`;
         }
       };
 
@@ -699,7 +961,9 @@ const std::string& HookScript() {
         if (openPopover && openPopover.kind === 'ctx') {
           const pop = document.getElementById('snowhalo-popover');
           if (pop) {
-            fillContextPopover(pop, openPopover.cascadeId || '');
+            const activeCid = openPopover.cascadeId || getPaneCascadeId(openPopover.anchor);
+            openPopover.cascadeId = activeCid;
+            fillContextPopover(pop, activeCid, openPopover.anchor);
             positionPopover(pop, openPopover.anchor);
           }
         }
@@ -840,6 +1104,7 @@ const std::string& HookScript() {
             if (cmd.action === 'sync') pushState(wc);
             else if (cmd.action === 'set-sandbox') applySandboxPreset(cmd);
             else if (cmd.action === 'open-explorer') revealPath(cmd.path);
+            else if (cmd.action === 'context-usage') saveContextCache(cmd);
           } catch (_) {}
         }
       });

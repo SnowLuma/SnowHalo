@@ -28,18 +28,35 @@ export function OverviewMetrics({ state, diag, onNavigateTab }: Props) {
   const activeAccount = accounts.find((a) => a.isCurrent);
   const cs = sandbox.codeSandbox;
   const models = activeAccount?.quota?.models ?? [];
+  const pools = activeAccount?.quota?.pools ?? [];
 
-  const avgQuota = models.length ? avgOf(models.map((m) => m.remainingPercent), 0) : null;
+  const poolEffective = (prefix: string) => {
+    const matched = pools.filter((p) => p.poolId.toLowerCase().startsWith(prefix) && p.buckets.length > 0);
+    if (matched.length === 0) return null;
+    const mins = matched.map((p) => Math.min(...p.buckets.map((b) => b.remainingPercent)));
+    return avgOf(mins, 0);
+  };
+
+  const allPoolMins = pools
+    .filter((p) => p.buckets.length > 0)
+    .map((p) => Math.min(...p.buckets.map((b) => b.remainingPercent)));
+
+  const avgQuota = allPoolMins.length
+    ? avgOf(allPoolMins, 0)
+    : models.length
+      ? avgOf(models.map((m) => m.remainingPercent), 0)
+      : null;
   const quotaRingPct = avgQuota ?? (liveAccount.signedIn ? 100 : 0);
 
-  const geminiAvg = avgOf(
-    models.filter((m) => m.displayName.toLowerCase().includes('gemini')).map((m) => m.remainingPercent),
-    liveAccount.signedIn ? 80 : 0
-  );
-  const claudeAvg = avgOf(
-    models.filter((m) => m.displayName.toLowerCase().includes('claude')).map((m) => m.remainingPercent),
-    liveAccount.signedIn ? 80 : 0
-  );
+  const geminiModelVals = models
+    .filter((m) => m.displayName.toLowerCase().includes('gemini') || m.modelId.toLowerCase().includes('gemini'))
+    .map((m) => m.remainingPercent);
+  const claudeModelVals = models
+    .filter((m) => m.displayName.toLowerCase().includes('claude') || m.modelId.toLowerCase().includes('claude'))
+    .map((m) => m.remainingPercent);
+
+  const geminiAvg = poolEffective('gemini') ?? (geminiModelVals.length ? avgOf(geminiModelVals, 0) : liveAccount.signedIn ? 100 : 0);
+  const claudeAvg = poolEffective('claude') ?? (claudeModelVals.length ? avgOf(claudeModelVals, 0) : liveAccount.signedIn ? 100 : 0);
 
   // Donut geometry (centered r=44)
   const rMain = 44;

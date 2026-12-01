@@ -77,6 +77,22 @@ export interface ModelQuotaInfo {
   resetTime: string | null;
 }
 
+export interface QuotaBucketInfo {
+  bucketId: string;
+  window: string;
+  label: string;
+  remainingPercent: number;
+  resetTime: string | null;
+}
+
+export interface QuotaPoolInfo {
+  poolId: string;
+  displayName: string;
+  modelsSummary: string;
+  modelNames: string[];
+  buckets: QuotaBucketInfo[];
+}
+
 export interface AccountQuotaSnapshot {
   tier: string;
   projectId: string | null;
@@ -84,6 +100,7 @@ export interface AccountQuotaSnapshot {
   statusText: string;
   models: ModelQuotaInfo[];
   checkedAt: string;
+  pools?: QuotaPoolInfo[] | null;
 }
 
 export interface AccountSummary {
@@ -137,6 +154,9 @@ export interface ConversationContextInfo {
   artifactCount: number;
   brainPath: string;
   updatedAt: string;
+  tokensUsed?: number | null;
+  maxContextTokens?: number | null;
+  modelName?: string | null;
 }
 
 export interface SandboxStatus {

@@ -18,6 +18,13 @@ function formatBytes(bytes: number) {
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
+function formatTokens(n: number) {
+  if (!Number.isFinite(n) || n <= 0) return '0';
+  if (n >= 1000000) return `${(n / 1000000).toFixed(2).replace(/\.00$/, '')}M`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1).replace(/\.0$/, '')}K`;
+  return String(Math.round(n));
+}
+
 function formatTime(iso: string) {
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleString('zh-CN', { hour12: false });
@@ -91,9 +98,16 @@ export function ExtensionsPage({
                     <div className="ctx-info">
                       <div className="ctx-title">
                         <span className="mono">{item.id.slice(0, 8)}</span>
-                        <span className="mono muted-note">{formatBytes(item.pbBytes)} · {item.contextPercent.toFixed(0)}%</span>
+                        {item.maxContextTokens ? (
+                          <span className="mono muted-note">
+                            {formatTokens(item.tokensUsed ?? 0)} / {formatTokens(item.maxContextTokens)} · {item.contextPercent.toFixed(0)}%
+                          </span>
+                        ) : (
+                          <span className="mono muted-note">{formatBytes(item.pbBytes)} · {item.contextPercent.toFixed(0)}%</span>
+                        )}
                       </div>
                       <div className="ctx-meta">
+                        {item.modelName && <span>{item.modelName}</span>}
                         <span>产物 {item.artifactCount} 项</span>
                         <span>{formatTime(item.updatedAt)}</span>
                       </div>

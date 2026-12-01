@@ -7,13 +7,28 @@ namespace SnowHalo;
 
 internal sealed record ModelQuotaInfo(string ModelId, string DisplayName, double RemainingPercent, string? ResetTime);
 
+internal sealed record QuotaBucketInfo(
+    string BucketId,
+    string Window,
+    string Label,
+    double RemainingPercent,
+    string? ResetTime);
+
+internal sealed record QuotaPoolInfo(
+    string PoolId,
+    string DisplayName,
+    string ModelsSummary,
+    List<string> ModelNames,
+    List<QuotaBucketInfo> Buckets);
+
 internal sealed record AccountQuotaSnapshot(
     string Tier,
     string? ProjectId,
     bool Eligible,
     string StatusText,
     List<ModelQuotaInfo> Models,
-    DateTimeOffset CheckedAt);
+    DateTimeOffset CheckedAt,
+    List<QuotaPoolInfo>? Pools = null);
 
 internal sealed record StoredAccountRecord(
     Guid Id,
@@ -268,12 +283,16 @@ internal sealed class AccountManager(string dataDirectory)
             }
 
             var (tier, projectId, eligible) = ParseLoadCodeAssist(lcaBody);
-            var famPayload = string.IsNullOrWhiteSpace(projectId) ? "{}" : JsonSerializer.Serialize(new { project = projectId });
-            var (famStatus, famBody) = await OAuthClient.PostCloudCodeAsync(
-                client, "/v1internal:fetchAvailableModels", famPayload, token);
+            var payload = string.IsNullOrWhiteSpace(projectId) ? "{}" : JsonSerializer.Serialize(new { project = projectId });
+            var famTask = OAuthClient.PostCloudCodeAsync(client, "/v1internal:fetchAvailableModels", payload, token);
+            var rqsTask = OAuthClient.PostCloudCodeAsync(client, "/v1internal:retrieveUserQuotaSummary", payload, token);
+            await Task.WhenAll(famTask, rqsTask);
+            var (famStatus, famBody) = await famTask;
+            var (rqsStatus, rqsBody) = await rqsTask;
 
             var models = (int)famStatus is >= 200 and < 300 ? ParseQuotaModels(famBody) : [];
-            var snapshot = new AccountQuotaSnapshot(tier, projectId, eligible, eligible ? "可用" : "受限", models, DateTimeOffset.UtcNow);
+            var pools = BuildQuotaPools((int)rqsStatus is >= 200 and < 300 ? rqsBody : null, models);
+            var snapshot = new AccountQuotaSnapshot(tier, projectId, eligible, eligible ? "可用" : "受限", models, DateTimeOffset.UtcNow, pools);
             accounts[idx] = entry with { Quota = snapshot };
             WriteAccounts(accounts);
             return snapshot;
@@ -348,32 +367,283 @@ internal sealed class AccountManager(string dataDirectory)
     private static List<ModelQuotaInfo> ParseQuotaModels(string famBody)
     {
         using var doc = JsonDocument.Parse(famBody);
-        if (!doc.RootElement.TryGetProperty("models", out var modelsObj) || modelsObj.ValueKind != JsonValueKind.Object)
+        var root = doc.RootElement;
+        if (!root.TryGetProperty("models", out var modelsObj) || modelsObj.ValueKind != JsonValueKind.Object)
             return [];
+
+        var tabIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (root.TryGetProperty("tabModelIds", out var tabArr) && tabArr.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in tabArr.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.String && item.GetString() is { } s) tabIds.Add(s);
+            }
+        }
 
         var byDisplayName = new Dictionary<string, ModelQuotaInfo>(StringComparer.OrdinalIgnoreCase);
         foreach (var prop in modelsObj.EnumerateObject())
         {
+            if (prop.Name.StartsWith("tab_", StringComparison.OrdinalIgnoreCase) || tabIds.Contains(prop.Name))
+                continue;
+
             var val = prop.Value;
             if (!val.TryGetProperty("quotaInfo", out var qi) || qi.ValueKind != JsonValueKind.Object) continue;
 
             var disp = TryGetStr(val, "displayName")?.Trim();
-            if (string.IsNullOrWhiteSpace(disp)) continue; // Skip internal tab/tiered codenames
+            if (string.IsNullOrWhiteSpace(disp))
+            {
+                disp = HumanizeModelId(prop.Name);
+                if (string.IsNullOrWhiteSpace(disp)) continue;
+            }
 
             var reset = TryGetStr(qi, "resetTime");
-            double rem = qi.TryGetProperty("remainingFraction", out var rf) && rf.TryGetDouble(out var d)
-                ? Math.Clamp(Math.Round(d * 100, 1), 0, 100)
-                : string.IsNullOrWhiteSpace(reset) ? 100.0 : 0.0; // Proto3 omits 0.0 when resetTime is present
+            double rem = ParseRemainingPercent(qi, reset);
 
             if (!byDisplayName.TryGetValue(disp, out var existing) || rem < existing.RemainingPercent)
                 byDisplayName[disp] = new ModelQuotaInfo(prop.Name, disp, rem, reset);
         }
 
         return byDisplayName.Values
-            .OrderBy(m => m.RemainingPercent)
+            .OrderBy(m => ModelSortOrder(m.DisplayName, m.ModelId))
             .ThenBy(m => m.DisplayName, StringComparer.OrdinalIgnoreCase)
-            .Take(12)
+            .Take(40)
             .ToList();
+    }
+
+    private static List<QuotaPoolInfo> BuildQuotaPools(string? rqsBody, List<ModelQuotaInfo> models)
+    {
+        var pools = new List<QuotaPoolInfo>();
+        bool hasGeminiPool = false;
+        bool hasClaudePool = false;
+
+        if (!string.IsNullOrWhiteSpace(rqsBody))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(rqsBody);
+                if (doc.RootElement.TryGetProperty("groups", out var groupsEl) && groupsEl.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var grp in groupsEl.EnumerateArray())
+                    {
+                        if (!grp.TryGetProperty("buckets", out var bucketsEl) || bucketsEl.ValueKind != JsonValueKind.Array)
+                            continue;
+
+                        var rawTitle = TryGetStr(grp, "displayName") ?? "";
+                        var rawDesc = TryGetStr(grp, "description") ?? "";
+                        var rawBuckets = new List<(string Id, string Window, string Label, double Rem, string? Reset)>();
+
+                        foreach (var b in bucketsEl.EnumerateArray())
+                        {
+                            var bId = TryGetStr(b, "bucketId") ?? "";
+                            var window = TryGetStr(b, "window") ?? "";
+                            var bDisp = TryGetStr(b, "displayName") ?? bId;
+                            var reset = TryGetStr(b, "resetTime");
+                            double rem = ParseRemainingPercent(b, reset);
+                            string label = window switch
+                            {
+                                "5h" => "5 小时额度",
+                                "weekly" => "每周额度",
+                                _ => string.IsNullOrWhiteSpace(bDisp) ? bId : bDisp
+                            };
+                            rawBuckets.Add((bId, window, label, rem, reset));
+                        }
+
+                        if (rawBuckets.Count == 0) continue;
+
+                        bool isWindowed = rawBuckets.Any(b => b.Window is "5h" or "weekly");
+                        if (isWindowed)
+                        {
+                            string family = ClassifyPoolFamily(rawTitle, rawBuckets.Select(b => b.Id));
+                            if (family == "gemini") hasGeminiPool = true;
+                            else if (family == "claude") hasClaudePool = true;
+
+                            var poolModels = ResolvePoolModels(family, rawDesc, models);
+                            var orderedBuckets = rawBuckets
+                                .OrderBy(b => b.Window == "5h" ? 0 : b.Window == "weekly" ? 1 : 2)
+                                .Select(b => new QuotaBucketInfo(b.Id, b.Window, b.Label, b.Rem, b.Reset))
+                                .ToList();
+
+                            pools.Add(new QuotaPoolInfo(
+                                family == "other" ? rawTitle : family,
+                                FormatPoolTitle(family, rawTitle),
+                                string.Join(" · ", poolModels),
+                                poolModels,
+                                orderedBuckets));
+                        }
+                        else
+                        {
+                            // Prod retrieveUserQuotaSummary returns per-model buckets; collapse shared pools
+                            foreach (var bucketGrp in rawBuckets.GroupBy(b => (
+                                Family: ClassifyPoolFamily(b.Label, [b.Id]),
+                                b.Rem,
+                                Reset: b.Reset ?? "")))
+                            {
+                                string fam = bucketGrp.Key.Family;
+                                if (fam == "gemini") hasGeminiPool = true;
+                                else if (fam == "claude") hasClaudePool = true;
+
+                                var names = bucketGrp.Select(b => b.Label).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                                string poolId = $"{fam}-{pools.Count}";
+                                string title = fam == "other" && names.Count == 1 ? names[0] : FormatPoolTitle(fam, rawTitle);
+                                var first = bucketGrp.First();
+                                pools.Add(new QuotaPoolInfo(
+                                    poolId,
+                                    title,
+                                    string.Join(" · ", names),
+                                    names,
+                                    [new QuotaBucketInfo(first.Id, "", "当前周期", first.Rem, first.Reset)]));
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        // Fill any family missing from retrieveUserQuotaSummary using fetchAvailableModels
+        if (!hasGeminiPool)
+            AddFallbackPools(pools, "gemini", models.Where(m => ClassifyModelFamily(m.DisplayName, m.ModelId) == "gemini"));
+        if (!hasClaudePool)
+            AddFallbackPools(pools, "claude", models.Where(m => ClassifyModelFamily(m.DisplayName, m.ModelId) == "claude"));
+        AddFallbackPools(pools, "other", models.Where(m => ClassifyModelFamily(m.DisplayName, m.ModelId) == "other"));
+
+        return pools
+            .OrderBy(p => p.PoolId.StartsWith("gemini", StringComparison.OrdinalIgnoreCase) ? 0
+                : p.PoolId.StartsWith("claude", StringComparison.OrdinalIgnoreCase) ? 1 : 2)
+            .ToList();
+    }
+
+    private static void AddFallbackPools(List<QuotaPoolInfo> pools, string family, IEnumerable<ModelQuotaInfo> familyModels)
+    {
+        var list = familyModels.ToList();
+        if (list.Count == 0) return;
+
+        foreach (var grp in list.GroupBy(m => (m.RemainingPercent, Reset: m.ResetTime ?? "")))
+        {
+            var names = grp.Select(m => m.DisplayName).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var first = grp.First();
+            string title = family == "other" && names.Count == 1 ? names[0] : FormatPoolTitle(family, "");
+            pools.Add(new QuotaPoolInfo(
+                pools.Any(p => p.PoolId == family) ? $"{family}-{pools.Count}" : family,
+                title,
+                string.Join(" · ", names),
+                names,
+                [new QuotaBucketInfo($"{family}-quota", "5h", "当前周期", first.RemainingPercent, first.ResetTime)]));
+        }
+    }
+
+    private static List<string> ResolvePoolModels(string family, string description, List<ModelQuotaInfo> models)
+    {
+        var matched = models
+            .Where(m => ClassifyModelFamily(m.DisplayName, m.ModelId) == family)
+            .Select(m => m.DisplayName)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (matched.Count > 0) return matched;
+
+        const string prefix = "Models within this group:";
+        int idx = description.IndexOf(prefix, StringComparison.OrdinalIgnoreCase);
+        if (idx >= 0)
+        {
+            return description[(idx + prefix.Length)..]
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .ToList();
+        }
+        return [];
+    }
+
+    private static string ClassifyPoolFamily(string title, IEnumerable<string> bucketIds)
+    {
+        if (title.Contains("gemini", StringComparison.OrdinalIgnoreCase)
+            || bucketIds.Any(id => id.StartsWith("gemini", StringComparison.OrdinalIgnoreCase)))
+            return "gemini";
+        if (title.Contains("claude", StringComparison.OrdinalIgnoreCase)
+            || title.Contains("gpt", StringComparison.OrdinalIgnoreCase)
+            || bucketIds.Any(id => id.StartsWith("3p", StringComparison.OrdinalIgnoreCase)
+                || id.StartsWith("claude", StringComparison.OrdinalIgnoreCase)
+                || id.StartsWith("gpt", StringComparison.OrdinalIgnoreCase)))
+            return "claude";
+        return "other";
+    }
+
+    private static string ClassifyModelFamily(string displayName, string modelId)
+    {
+        if (displayName.Contains("gemini", StringComparison.OrdinalIgnoreCase)
+            || modelId.StartsWith("gemini", StringComparison.OrdinalIgnoreCase))
+            return "gemini";
+        if (displayName.Contains("claude", StringComparison.OrdinalIgnoreCase)
+            || displayName.Contains("gpt", StringComparison.OrdinalIgnoreCase)
+            || modelId.StartsWith("claude", StringComparison.OrdinalIgnoreCase)
+            || modelId.StartsWith("gpt", StringComparison.OrdinalIgnoreCase))
+            return "claude";
+        return "other";
+    }
+
+    private static string FormatPoolTitle(string family, string rawTitle) => family switch
+    {
+        "gemini" => "Gemini 模型池",
+        "claude" => "Claude / GPT 模型池",
+        _ => string.IsNullOrWhiteSpace(rawTitle) ? "其他模型" : rawTitle
+    };
+
+    private static double ParseRemainingPercent(JsonElement obj, string? resetTime)
+    {
+        if (obj.TryGetProperty("remainingFraction", out var rf) && rf.TryGetDouble(out var d))
+            return Math.Clamp(Math.Round(d * 100, 1), 0, 100);
+        if (!string.IsNullOrWhiteSpace(resetTime)
+            && DateTimeOffset.TryParse(resetTime, out var rt)
+            && rt > DateTimeOffset.UtcNow)
+            return 0.0;
+        return 100.0;
+    }
+
+    private static string? HumanizeModelId(string modelId)
+    {
+        if (!modelId.StartsWith("gemini-", StringComparison.OrdinalIgnoreCase)
+            && !modelId.StartsWith("claude-", StringComparison.OrdinalIgnoreCase)
+            && !modelId.StartsWith("gpt-", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        var parts = modelId.Split('-', StringSplitOptions.RemoveEmptyEntries).ToList();
+        if (parts.Count > 1 && parts[^1] is "sonar" or "tiered" or "disabled")
+            parts.RemoveAt(parts.Count - 1);
+
+        string? suffix = null;
+        if (parts.Count > 2 && parts[^1] is "low" or "medium" or "high" or "xhigh" or "max" or "thinking")
+        {
+            suffix = parts[^1] switch
+            {
+                "xhigh" => "XHigh",
+                _ => char.ToUpperInvariant(parts[^1][0]) + parts[^1][1..]
+            };
+            parts.RemoveAt(parts.Count - 1);
+        }
+
+        var formatted = new List<string>(parts.Count);
+        for (int i = 0; i < parts.Count; i++)
+        {
+            var p = parts[i];
+            if (p.Equals("gpt", StringComparison.OrdinalIgnoreCase) || p.Equals("oss", StringComparison.OrdinalIgnoreCase))
+                formatted.Add(p.ToUpperInvariant());
+            else if (double.TryParse(p, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out _))
+                formatted.Add(p);
+            else
+                formatted.Add(char.ToUpperInvariant(p[0]) + p[1..]);
+        }
+
+        var name = string.Join(' ', formatted);
+        return suffix is null ? name : $"{name} ({suffix})";
+    }
+
+    private static int ModelSortOrder(string displayName, string modelId)
+    {
+        if (modelId.Contains("gemini-4", StringComparison.OrdinalIgnoreCase)
+            || displayName.Contains("Gemini 4", StringComparison.OrdinalIgnoreCase)) return 0;
+        if (modelId.Contains("gemini-3.8", StringComparison.OrdinalIgnoreCase)
+            || displayName.Contains("Gemini 3.8", StringComparison.OrdinalIgnoreCase)) return 1;
+        if (displayName.Contains("Gemini", StringComparison.OrdinalIgnoreCase)) return 2;
+        if (displayName.Contains("Claude", StringComparison.OrdinalIgnoreCase)) return 3;
+        return 4;
     }
 
     private static string MapCloudCodeError(HttpStatusCode status, string body)
