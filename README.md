@@ -2,14 +2,15 @@
 
 # SnowHalo
 
-**面向 Antigravity 的 Windows 精确代理、账号配额、无沙盒直通与轻量扩展面板**
+**面向 Antigravity 的 Windows 增强工具**
 <img width="960" height="619" alt="SnowHalo" src="assets/preview.png" />
 
 </div>
 
 ## Description
 
-面向 Windows 端 Antigravity 客户端构建的轻量运行时注入与控制面板，脱离全局 WinSock 透明 Hook，直接为 Electron 主进程提供原生代理参数，并通过局部 HTTP/SOCKS5 桥接精确隔离 `language_server` 网络流量；同时提供多账号 OAuth 与配额监测、关闭桌面与终端沙盒隔离、页面扩展注入以及多跳网络 Trace 与活跃时间遥测视图。
+Antigravity 的 Windows 增强右键打开文件，在Windows 22H2与Windows10 可禁用不完整能力沙箱，让模型和Gui正常工作，增强上下文查看。
+<img width="764" height="46" alt="6463680c-caab-4f3f-a5eb-afb741094f92" src="https://github.com/user-attachments/assets/91f016c4-2bf8-4a08-8f65-084be0361329" />
 
 ## Architecture
 
