@@ -66,11 +66,13 @@ bool g_installed = false;
 HWND g_targetWindow = nullptr;
 volatile LONG g_timerPending = 0;
 volatile LONG g_markdownMenuEnabled = 1;
-volatile LONG g_modeToggleOnly = 0;
+volatile LONG g_contextDisplayEnabled = 1;
+volatile LONG g_syncPending = 0;
 
-// Hook all Antigravity WebContents (BaseWindow + WebContentsView) to add markdown file Explorer reveal.
-const char* HookScript() {
-    return R"JS((() => {
+// Hook all Antigravity WebContents: Markdown right-click reveal + native composer sandbox switcher & context circle.
+const std::string& HookScript() {
+    static const std::string script =
+        std::string(R"JS((() => {
   try {
     if (globalThis.__snowhaloWebContentsWired) return;
     globalThis.__snowhaloWebContentsWired = true;
@@ -78,34 +80,685 @@ const char* HookScript() {
     const { app, shell, webContents } = nodeRequire('electron');
     const fs = process.getBuiltinModule('fs');
     const path = process.getBuiltinModule('path');
+    const os = process.getBuiltinModule('os');
 
-    const pageJs = `(() => {
-      if (window.__snowhaloCtxWired) return;
-      window.__snowhaloCtxWired = true;
+    const dataDir = process.env.SNOWHALO_DATA_DIR || path.join(process.env.LOCALAPPDATA || '', 'SnowHalo');
+    const proxyConfigPath = process.env.SNOWHALO_CONFIG_PATH || path.join(dataDir, 'proxy-config.json');
+    const geminiConfigPath = path.join(os.homedir(), '.gemini', 'config', 'config.json');
+    const conversationsDir = path.join(os.homedir(), '.gemini', 'antigravity', 'conversations');
+
+    const readJsonSafe = (p) => {
+      try {
+        if (p && fs.existsSync(p)) return JSON.parse(fs.readFileSync(p, 'utf8'));
+      } catch (_) {}
+      return {};
+    };
+
+    const writeJsonSafe = (p, obj) => {
+      try {
+        fs.mkdirSync(path.dirname(p), { recursive: true });
+        const tmp = p + '.tmp.' + process.pid;
+        fs.writeFileSync(tmp, JSON.stringify(obj, null, 2), 'utf8');
+        fs.renameSync(tmp, p);
+        return true;
+      } catch (_) {
+        return false;
+      }
+    };
+
+    const readContextSizes = () => {
+      try {
+        if (!fs.existsSync(conversationsDir)) return {};
+        const groups = {};
+        for (const name of fs.readdirSync(conversationsDir)) {
+          if (!/\.(db|pb)$/i.test(name)) continue;
+          const full = path.join(conversationsDir, name);
+          const id = name.replace(/\.(db|pb)$/i, '');
+          const st = fs.statSync(full);
+          const walPath = full + '-wal';
+          const walSt = fs.existsSync(walPath) ? fs.statSync(walPath) : null;
+          const bytes = st.size + (walSt ? walSt.size : 0);
+          const prev = groups[id];
+          if (!prev || bytes > prev.bytes) groups[id] = { bytes, path: full };
+        }
+        return groups;
+      } catch (_) {
+        return {};
+      }
+    };
+
+    const readState = () => {
+      const pcfg = readJsonSafe(proxyConfigPath);
+      const gcfg = readJsonSafe(geminiConfigPath);
+      const us = (gcfg && typeof gcfg.userSettings === 'object' && gcfg.userSettings) || {};
+      const ext = (pcfg && typeof pcfg.extensions === 'object' && pcfg.extensions) || {};
+      const unrestrictedProxy = pcfg.unrestricted_sandbox !== false;
+      const enableTerminal = us.enableTerminalSandbox !== undefined ? !!us.enableTerminalSandbox : true;
+      const preset = typeof us.permissionPreset === 'string' && us.permissionPreset
+        ? us.permissionPreset
+        : 'AGENT_PERMISSION_PRESET_DEFAULT';
+      const effectiveLevel = (unrestrictedProxy && !enableTerminal && preset === 'AGENT_PERMISSION_PRESET_TURBO')
+        ? 'SNOWHALO_UNRESTRICTED'
+        : preset;
+      const mdFlag = typeof globalThis.__snowhaloMarkdownMenu === 'boolean'
+        ? globalThis.__snowhaloMarkdownMenu
+        : ext.markdown_context_menu !== false;
+      const ctxFlag = typeof globalThis.__snowhaloContextDisplay === 'boolean'
+        ? globalThis.__snowhaloContextDisplay
+        : ext.context_display !== false;
+      return {
+        effectiveLevel,
+        unrestrictedProxy,
+        enableTerminalSandbox: enableTerminal,
+        permissionPreset: preset,
+        markdownMenu: mdFlag,
+        contextDisplay: ctxFlag,
+        contextSizes: readContextSizes()
+      };
+    };
+
+    const pushState = (targetWc) => {
+      const payload = JSON.stringify(readState());
+      const js = `window.__snowhaloSyncState && window.__snowhaloSyncState(${payload});`;
+      const targets = targetWc ? [targetWc] : webContents.getAllWebContents();
+      for (const wc of targets) {
+        if (!wc || wc.isDestroyed()) continue;
+        const u = wc.getURL?.() || '';
+        if (!u || u.startsWith('data:')) continue;
+        wc.executeJavaScript(js, true).catch(() => {});
+      }
+    };
+    globalThis.__snowhaloPushState = pushState;
+
+    const applySandboxPreset = (msg) => {
+      const gcfg = readJsonSafe(geminiConfigPath);
+      const us = (gcfg && typeof gcfg.userSettings === 'object' && gcfg.userSettings) || {};
+      const isUnrestricted = msg.id === 'SNOWHALO_UNRESTRICTED';
+      us.enableTerminalSandbox = !isUnrestricted && !!msg.terminalSandbox;
+      us.sandboxEnabledAtV2Migration = us.enableTerminalSandbox;
+      us.permissionPreset = isUnrestricted ? 'AGENT_PERMISSION_PRESET_TURBO' : msg.id;
+      us.autoExecutionPolicy = msg.autoExec || 'CASCADE_COMMANDS_AUTO_EXECUTION_AUTO';
+      us.artifactReviewMode = msg.review || 'ARTIFACT_REVIEW_MODE_AUTO';
+      us.browserJsExecutionPolicy = msg.browserJs || 'BROWSER_JS_EXECUTION_POLICY_MODEL_DECIDES';
+      gcfg.userSettings = us;
+      writeJsonSafe(geminiConfigPath, gcfg);
+
+      const pcfg = readJsonSafe(proxyConfigPath);
+      pcfg.unrestricted_sandbox = isUnrestricted;
+      writeJsonSafe(proxyConfigPath, pcfg);
+      pushState();
+    };
+
+    const revealPath = (target) => {
+      if (!target) return;
+      try {
+        if (fs.existsSync(target)) {
+          if (fs.statSync(target).isDirectory()) shell.openPath(target).catch(() => {});
+          else shell.showItemInFolder(target);
+        } else {
+          const parent = path.dirname(target);
+          if (fs.existsSync(parent)) shell.openPath(parent).catch(() => {});
+        }
+      } catch (_) {}
+    };
+)JS") + std::string(R"JS(
+    function snowhaloPageBootstrap() {
+      if (window.__snowhaloPageWired) return;
+      window.__snowhaloPageWired = true;
+
+      const LEVELS = [
+        {
+          id: 'SNOWHALO_UNRESTRICTED',
+          label: '无限制',
+          desc: '直通桌面并关闭终端沙盒',
+          terminalSandbox: false,
+          autoExec: 'CASCADE_COMMANDS_AUTO_EXECUTION_EAGER',
+          review: 'ARTIFACT_REVIEW_MODE_TURBO',
+          browserJs: 'BROWSER_JS_EXECUTION_POLICY_TURBO'
+        },
+        {
+          id: 'AGENT_PERMISSION_PRESET_TURBO',
+          label: 'Turbo',
+          desc: '原生高权限预设',
+          terminalSandbox: false,
+          autoExec: 'CASCADE_COMMANDS_AUTO_EXECUTION_EAGER',
+          review: 'ARTIFACT_REVIEW_MODE_TURBO',
+          browserJs: 'BROWSER_JS_EXECUTION_POLICY_TURBO'
+        },
+        {
+          id: 'AGENT_PERMISSION_PRESET_AUTO',
+          label: 'Auto',
+          desc: '由模型自动判断',
+          terminalSandbox: true,
+          autoExec: 'CASCADE_COMMANDS_AUTO_EXECUTION_AUTO',
+          review: 'ARTIFACT_REVIEW_MODE_AUTO',
+          browserJs: 'BROWSER_JS_EXECUTION_POLICY_MODEL_DECIDES'
+        },
+        {
+          id: 'AGENT_PERMISSION_PRESET_DEFAULT',
+          label: 'Default',
+          desc: '原生默认沙盒隔离',
+          terminalSandbox: true,
+          autoExec: 'CASCADE_COMMANDS_AUTO_EXECUTION_PROCEED_IN_SANDBOX',
+          review: 'ARTIFACT_REVIEW_MODE_AUTO',
+          browserJs: 'BROWSER_JS_EXECUTION_POLICY_MODEL_DECIDES'
+        },
+        {
+          id: 'AGENT_PERMISSION_PRESET_VETTED',
+          label: 'Vetted',
+          desc: '仅信任命令免确认',
+          terminalSandbox: true,
+          autoExec: 'CASCADE_COMMANDS_AUTO_EXECUTION_PROCEED_IN_SANDBOX',
+          review: 'ARTIFACT_REVIEW_MODE_AUTO',
+          browserJs: 'BROWSER_JS_EXECUTION_POLICY_ALWAYS_ASK'
+        },
+        {
+          id: 'AGENT_PERMISSION_PRESET_REQUEST_REVIEW',
+          label: 'Request Review',
+          desc: '命令与产物均需确认',
+          terminalSandbox: false,
+          autoExec: 'CASCADE_COMMANDS_AUTO_EXECUTION_OFF',
+          review: 'ARTIFACT_REVIEW_MODE_ALWAYS',
+          browserJs: 'BROWSER_JS_EXECUTION_POLICY_ALWAYS_ASK'
+        }
+      ];
+
+      let shState = {
+        effectiveLevel: 'SNOWHALO_UNRESTRICTED',
+        markdownMenu: true,
+        contextDisplay: true,
+        contextSizes: {}
+      };
+      let csrfToken = '';
+      const usageByCascade = new Map();
+      let summaryByCascade = {};
+      let openPopover = null; // { kind: 'sandbox' | 'ctx', anchor: Element, cascadeId: string }
+      let pollTimer = null;
+      let syncRaf = 0;
+
+      const sendCmd = (obj) => {
+        try { console.debug('__SNOWHALO_CMD__:' + JSON.stringify(obj)); } catch (_) {}
+      };
+
+      const readCsrf = () => {
+        if (csrfToken) return csrfToken;
+        try {
+          const cfgTok = window.__APP_CONFIG__ && window.__APP_CONFIG__.csrfToken;
+          if (cfgTok) { csrfToken = cfgTok; return csrfToken; }
+          const lsTok = window.localStorage && window.localStorage.getItem('agy_session_csrf_token');
+          if (lsTok) { csrfToken = lsTok; return csrfToken; }
+        } catch (_) {}
+        return '';
+      };
+
+      const getPaneCascadeId = (el) => {
+        const view = el && el.closest && el.closest('[data-testid="conversation-view"], [data-quotable-pane-cascade-id], [data-cascade-id]');
+        const cid = view
+          ? (view.getAttribute('data-quotable-pane-cascade-id') || view.getAttribute('data-cascade-id') || '')
+          : (new URLSearchParams(location.search).get('cascadeId') || '');
+        return cid && cid !== 'conversation' ? cid : '';
+      };
+
+      const collectVisibleCascadeIds = () => {
+        const ids = new Set();
+        document.querySelectorAll('[data-sh-tools="1"]').forEach((el) => {
+          const cid = getPaneCascadeId(el);
+          if (cid) ids.add(cid);
+        });
+        return [...ids];
+      };
+
+      // Passively tap same-origin LanguageServer fetch calls to capture CSRF token and trigger refresh.
+      const origFetch = window.fetch;
+      if (typeof origFetch === 'function' && !origFetch.__snowhaloWrapped) {
+        const wrappedFetch = function(input, init) {
+          let isLs = false;
+          try {
+            const url = typeof input === 'string' ? input : (input && input.url) || '';
+            isLs = url.indexOf('/exa.') !== -1 || url.indexOf('LanguageServerService') !== -1;
+            if (isLs) {
+              const hdrs = (init && init.headers) || (input && input.headers);
+              if (hdrs) {
+                const tok = typeof hdrs.get === 'function'
+                  ? hdrs.get('x-codeium-csrf-token')
+                  : (hdrs['x-codeium-csrf-token'] || hdrs['X-Codeium-Csrf-Token']);
+                if (tok && tok !== csrfToken) {
+                  csrfToken = Array.isArray(tok) ? tok[0] : String(tok);
+                  setTimeout(() => void refreshContextUsage(), 120);
+                }
+              }
+            }
+          } catch (_) {}
+          return origFetch.apply(this, arguments);
+        };
+        wrappedFetch.__snowhaloWrapped = true;
+        window.fetch = wrappedFetch;
+      }
+
+      const rpcCall = async (method, payload) => {
+        const tok = readCsrf();
+        const headers = { 'Content-Type': 'application/json' };
+        if (tok) headers['x-codeium-csrf-token'] = tok;
+        const resp = await origFetch('/exa.language_server_pb.LanguageServerService/' + method, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(payload || {})
+        });
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        return resp.json();
+      };
+
+      const refreshContextUsage = async (targetCid) => {
+        if (!location.protocol.startsWith('http')) return;
+        const cids = targetCid ? [targetCid] : collectVisibleCascadeIds();
+        if (cids.length === 0) return;
+        try {
+          const summariesResp = await rpcCall('GetAllCascadeTrajectories', {});
+          summaryByCascade = (summariesResp && summariesResp.trajectorySummaries) || {};
+        } catch (_) {}
+
+        for (const cid of cids) {
+          try {
+            const trajResp = await rpcCall('GetCascadeTrajectory', {
+              cascadeId: cid,
+              trajectoryVerbosity: 1
+            });
+            const usage = trajResp && trajResp.trajectory && trajResp.trajectory.contextWindowUsage;
+            if (usage) {
+              const used = Number(usage.estimatedTokensUsed || 0);
+              const max = Number(usage.maxContextTokens || 0);
+              const after = Number(usage.estimatedAfterCompaction || 0);
+              const groups = Array.isArray(usage.tokenGroups) ? usage.tokenGroups.map((g) => ({
+                label: g.category || g.name || g.groupName || 'Context',
+                tokens: Number(g.tokenCount || g.tokens || g.estimatedTokens || 0)
+              })).filter((g) => g.tokens > 0) : [];
+              usageByCascade.set(cid, {
+                cascadeId: cid,
+                summary: (summaryByCascade[cid] && summaryByCascade[cid].summary) || '',
+                used,
+                max,
+                afterCompaction: after,
+                groups
+              });
+            }
+          } catch (_) {}
+        }
+        renderAllButtons();
+      };
+
+      const pushJetboxSandbox = async (lvl) => {
+        try {
+          const isUnrestricted = lvl.id === 'SNOWHALO_UNRESTRICTED';
+          await rpcCall('JetboxWriteState', {
+            userConfig: {
+              userSettings: {
+                enableTerminalSandbox: !isUnrestricted && !!lvl.terminalSandbox,
+                sandboxEnabledAtV2Migration: !isUnrestricted && !!lvl.terminalSandbox,
+                permissionPreset: isUnrestricted ? 'AGENT_PERMISSION_PRESET_TURBO' : lvl.id,
+                autoExecutionPolicy: lvl.autoExec,
+                artifactReviewMode: lvl.review,
+                browserJsExecutionPolicy: lvl.browserJs
+              }
+            }
+          });
+        } catch (_) {}
+      };
+)JS") + std::string(R"JS(
+      const ensureStyle = () => {
+        if (document.getElementById('snowhalo-ui-style')) return;
+        const style = document.createElement('style');
+        style.id = 'snowhalo-ui-style';
+        style.textContent = `
+          .agy-composer-footer [data-testid="permissions-selector-trigger"] { display: none !important; }
+          .sh-tools { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
+          .sh-sb-btn {
+            display: inline-flex; align-items: center; gap: 5px; height: 28px;
+            padding: 0 8px; border: 0; border-radius: 9999px; background: transparent;
+            color: var(--color-secondary-foreground, currentColor); font-size: 12.5px; font-weight: 500;
+            line-height: 1; white-space: nowrap; cursor: pointer; user-select: none;
+            transition: background-color 120ms ease, color 120ms ease, opacity 120ms ease;
+            opacity: .86;
+          }
+          .sh-sb-btn:hover, .sh-sb-btn[aria-expanded="true"] {
+            background: rgba(128, 148, 160, 0.16); opacity: 1;
+          }
+          .sh-sb-btn.is-unrestricted { color: #2dd4bf; opacity: .96; }
+          .sh-ctx-btn {
+            display: inline-flex; align-items: center; justify-content: center;
+            width: 28px; height: 28px; padding: 0; border: 0; border-radius: 9999px;
+            background: transparent; cursor: pointer; user-select: none;
+            transition: background-color 120ms ease, transform 120ms ease;
+          }
+          .sh-ctx-btn:hover, .sh-ctx-btn[aria-expanded="true"] {
+            background: rgba(128, 148, 160, 0.16);
+          }
+          .sh-popover {
+            position: fixed; z-index: 1000001; min-width: 224px; max-width: 310px;
+            padding: 6px; border-radius: 10px;
+            border: 1px solid rgba(148, 163, 184, 0.24);
+            background: rgba(24, 28, 34, 0.94); color: #e8eef3;
+            backdrop-filter: blur(18px);
+            box-shadow: 0 12px 32px rgba(0, 0, 0, 0.34);
+            font-family: "Segoe UI Variable Text", "Microsoft YaHei UI", system-ui, sans-serif;
+            font-size: 12px;
+          }
+          .sh-popover.is-light {
+            background: rgba(248, 251, 252, 0.96); color: #1c2832;
+            border-color: rgba(51, 76, 96, 0.22);
+            box-shadow: 0 12px 30px rgba(25, 47, 53, 0.16);
+          }
+          .sh-pop-head {
+            display: flex; align-items: center; justify-content: space-between;
+            gap: 8px; padding: 6px 8px 8px; font-size: 11.5px; opacity: .72;
+            border-bottom: 1px solid rgba(148, 163, 184, 0.18); margin-bottom: 4px;
+          }
+          .sh-opt {
+            display: flex; align-items: center; justify-content: space-between; gap: 10px;
+            width: 100%; padding: 7px 9px; border: 0; border-radius: 7px;
+            background: transparent; color: inherit; text-align: left; cursor: pointer;
+          }
+          .sh-opt:hover { background: rgba(128, 148, 160, 0.16); }
+          .sh-opt.is-active { background: rgba(45, 212, 191, 0.14); }
+          .sh-opt-main { display: grid; gap: 1px; min-width: 0; }
+          .sh-opt-main strong { font-size: 12.5px; font-weight: 560; }
+          .sh-opt-main small { font-size: 11px; opacity: .68; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+          .sh-ctx-summary { padding: 8px; display: grid; gap: 8px; }
+          .sh-ctx-bar { height: 5px; border-radius: 999px; background: rgba(148, 163, 184, 0.2); overflow: hidden; }
+          .sh-ctx-bar > span { display: block; height: 100%; border-radius: 999px; transition: width 220ms ease; }
+          .sh-mono { font-family: "Cascadia Code", Consolas, monospace; font-variant-numeric: tabular-nums; }
+        `;
+        (document.head || document.documentElement).appendChild(style);
+      };
+
+      const isLightTheme = () => {
+        try {
+          const scheme = document.documentElement.style.colorScheme;
+          if (scheme === 'light') return true;
+          if (scheme === 'dark') return false;
+          const bg = getComputedStyle(document.body).backgroundColor;
+          const m = bg && bg.match(/\d+/g);
+          if (m && m.length >= 3) {
+            const lum = 0.299 * +m[0] + 0.587 * +m[1] + 0.114 * +m[2];
+            if (+(m[3] ?? 255) > 20) return lum > 140;
+          }
+        } catch (_) {}
+        return false;
+      };
+
+      const fmtTokens = (n) => {
+        if (!Number.isFinite(n) || n <= 0) return '0';
+        if (n >= 1000000) return (n / 1000000).toFixed(2).replace(/\.00$/, '') + 'M';
+        if (n >= 1000) return (n / 1000).toFixed(1).replace(/\.0$/, '') + 'K';
+        return String(Math.round(n));
+      };
+
+      const fmtBytes = (b) => b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1024)) + ' KB';
+
+      const getContextDisplayData = (cascadeId) => {
+        if (!cascadeId) {
+          return { pct: 0, title: '新会话', subtitle: '当前暂无对话上下文', afterCompaction: 0, groups: [], path: '' };
+        }
+        const live = usageByCascade.get(cascadeId);
+        const disk = shState.contextSizes && shState.contextSizes[cascadeId];
+        if (live && live.max > 0) {
+          const pct = Math.min(100, Math.max(0, Math.round((live.used / live.max) * 100)));
+          return {
+            pct,
+            title: live.summary || cascadeId.slice(0, 8),
+            subtitle: `${fmtTokens(live.used)} / ${fmtTokens(live.max)} tokens`,
+            afterCompaction: live.afterCompaction || 0,
+            groups: live.groups || [],
+            path: disk ? disk.path : ''
+          };
+        }
+        const sumTitle = (summaryByCascade[cascadeId] && summaryByCascade[cascadeId].summary) || cascadeId.slice(0, 8);
+        if (disk && disk.bytes > 0) {
+          const approxPct = Math.min(100, Math.max(1, Math.round((disk.bytes / (20 * 1024 * 1024)) * 100)));
+          return {
+            pct: approxPct,
+            title: sumTitle,
+            subtitle: `会话记录 ${fmtBytes(disk.bytes)}`,
+            afterCompaction: 0,
+            groups: [],
+            path: disk.path || ''
+          };
+        }
+        return { pct: 0, title: sumTitle, subtitle: '0 tokens', afterCompaction: 0, groups: [], path: '' };
+      };
+
+      const closePopover = () => {
+        const old = document.getElementById('snowhalo-popover');
+        if (old) old.remove();
+        openPopover = null;
+        document.querySelectorAll('.sh-sb-btn, .sh-ctx-btn').forEach((el) => el.setAttribute('aria-expanded', 'false'));
+      };
+
+      const positionPopover = (pop, anchor) => {
+        const rect = anchor.getBoundingClientRect();
+        const pw = pop.offsetWidth || 240;
+        const ph = pop.offsetHeight || 220;
+        const left = Math.max(8, Math.min(rect.right - pw, window.innerWidth - pw - 8));
+        const top = rect.top > ph + 16 ? rect.top - ph - 8 : Math.min(window.innerHeight - ph - 8, rect.bottom + 8);
+        pop.style.left = left + 'px';
+        pop.style.top = top + 'px';
+      };
+
+      const showSandboxMenu = (anchor) => {
+        if (openPopover && openPopover.kind === 'sandbox') { closePopover(); return; }
+        closePopover();
+        openPopover = { kind: 'sandbox', anchor };
+        anchor.setAttribute('aria-expanded', 'true');
+        const pop = document.createElement('div');
+        pop.id = 'snowhalo-popover';
+        pop.className = 'sh-popover' + (isLightTheme() ? ' is-light' : '');
+
+        const head = document.createElement('div');
+        head.className = 'sh-pop-head';
+        head.innerHTML = '<span>沙箱与权限预设</span><span>SnowHalo</span>';
+        pop.appendChild(head);
+
+        for (const lvl of LEVELS) {
+          const active = shState.effectiveLevel === lvl.id;
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'sh-opt' + (active ? ' is-active' : '');
+          btn.innerHTML = `<span class="sh-opt-main"><strong>${lvl.label}</strong><small>${lvl.desc}</small></span>${active ? '<span style="color:#2dd4bf;font-weight:700;">✓</span>' : ''}`;
+          btn.onclick = (ev) => {
+            ev.stopPropagation();
+            shState.effectiveLevel = lvl.id;
+            renderAllButtons();
+            closePopover();
+            sendCmd({ action: 'set-sandbox', ...lvl });
+            void pushJetboxSandbox(lvl);
+          };
+          pop.appendChild(btn);
+        }
+        document.body.appendChild(pop);
+        positionPopover(pop, anchor);
+      };
+
+      const fillContextPopover = (pop, cid) => {
+        const info = getContextDisplayData(cid);
+        const strokeColor = info.pct >= 85 ? '#f43f5e' : info.pct >= 60 ? '#f59e0b' : '#2dd4bf';
+        pop.innerHTML = '';
+
+        const head = document.createElement('div');
+        head.className = 'sh-pop-head';
+        head.innerHTML = `<span>当前会话上下文</span><span class="sh-mono">${info.pct}%</span>`;
+        pop.appendChild(head);
+
+        const body = document.createElement('div');
+        body.className = 'sh-ctx-summary';
+        const titleEl = document.createElement('div');
+        titleEl.style.cssText = 'font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
+        titleEl.textContent = info.title;
+        body.appendChild(titleEl);
+
+        const subEl = document.createElement('div');
+        subEl.className = 'sh-mono';
+        subEl.style.cssText = 'font-size:11.5px;opacity:.78;';
+        subEl.textContent = info.subtitle + (info.afterCompaction > 0 ? ` · 压缩后 ~${fmtTokens(info.afterCompaction)}` : '');
+        body.appendChild(subEl);
+
+        const bar = document.createElement('div');
+        bar.className = 'sh-ctx-bar';
+        bar.innerHTML = `<span style="width:${info.pct}%;background:${strokeColor};"></span>`;
+        body.appendChild(bar);
+
+        if (info.groups.length > 0) {
+          const grpWrap = document.createElement('div');
+          grpWrap.style.cssText = 'display:grid;gap:3px;padding-top:2px;';
+          for (const g of info.groups.slice(0, 5)) {
+            const row = document.createElement('div');
+            row.style.cssText = 'display:flex;justify-content:space-between;font-size:11px;opacity:.78;';
+            row.innerHTML = `<span>${g.label}</span><span class="sh-mono">${fmtTokens(g.tokens)}</span>`;
+            grpWrap.appendChild(row);
+          }
+          body.appendChild(grpWrap);
+        }
+        pop.appendChild(body);
+      };
+
+      const showContextPopover = (anchor) => {
+        if (openPopover && openPopover.kind === 'ctx') { closePopover(); return; }
+        closePopover();
+        const cid = getPaneCascadeId(anchor);
+        openPopover = { kind: 'ctx', anchor, cascadeId: cid };
+        anchor.setAttribute('aria-expanded', 'true');
+        if (cid) void refreshContextUsage(cid);
+        sendCmd({ action: 'sync' });
+
+        const pop = document.createElement('div');
+        pop.id = 'snowhalo-popover';
+        pop.className = 'sh-popover' + (isLightTheme() ? ' is-light' : '');
+        pop.style.minWidth = '248px';
+        fillContextPopover(pop, cid);
+
+        document.body.appendChild(pop);
+        positionPopover(pop, anchor);
+      };
+
+      const renderButtonContent = (tools) => {
+        const sbBtn = tools.querySelector('.sh-sb-btn');
+        const ctxBtn = tools.querySelector('.sh-ctx-btn');
+        const current = LEVELS.find((l) => l.id === shState.effectiveLevel) || { id: shState.effectiveLevel, label: '沙箱' };
+
+        if (sbBtn) {
+          sbBtn.className = 'sh-sb-btn' + (current.id === 'SNOWHALO_UNRESTRICTED' ? ' is-unrestricted' : '');
+          sbBtn.title = `SnowHalo 沙箱等级：${current.label}（点击切换）`;
+          sbBtn.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg><span>${current.label}</span><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="opacity:.65"><polyline points="6 9 12 15 18 9"/></svg>`;
+        }
+
+        if (ctxBtn) {
+          ctxBtn.style.display = shState.contextDisplay === false ? 'none' : 'inline-flex';
+          const info = getContextDisplayData(getPaneCascadeId(tools));
+          const r = 8;
+          const circ = 2 * Math.PI * r;
+          const dashOffset = circ * (1 - Math.min(100, Math.max(0, info.pct)) / 100);
+          const color = info.pct >= 85 ? '#f43f5e' : info.pct >= 60 ? '#f59e0b' : '#2dd4bf';
+          ctxBtn.title = `上下文占用 ${info.pct}%（${info.subtitle}）`;
+          ctxBtn.innerHTML = `<svg width="20" height="20" viewBox="0 0 22 22" style="transform:rotate(-90deg)"><circle cx="11" cy="11" r="${r}" fill="none" stroke="currentColor" stroke-opacity="0.22" stroke-width="2.4"/><circle cx="11" cy="11" r="${r}" fill="none" stroke="${color}" stroke-width="2.4" stroke-linecap="round" stroke-dasharray="${circ.toFixed(2)}" stroke-dashoffset="${dashOffset.toFixed(2)}"/></svg>`;
+        }
+      };
+
+      const mountToolsInFooter = (footer) => {
+        if (!footer || footer.querySelector('[data-sh-tools="1"]')) return;
+        const tools = document.createElement('span');
+        tools.className = 'sh-tools';
+        tools.setAttribute('data-sh-tools', '1');
+
+        const sbBtn = document.createElement('button');
+        sbBtn.type = 'button';
+        sbBtn.className = 'sh-sb-btn';
+        sbBtn.setAttribute('aria-expanded', 'false');
+        sbBtn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); showSandboxMenu(sbBtn); };
+
+        const ctxBtn = document.createElement('button');
+        ctxBtn.type = 'button';
+        ctxBtn.className = 'sh-ctx-btn';
+        ctxBtn.setAttribute('aria-expanded', 'false');
+        ctxBtn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); showContextPopover(ctxBtn); };
+
+        tools.appendChild(sbBtn);
+        tools.appendChild(ctxBtn);
+        renderButtonContent(tools);
+
+        const rightBox = footer.querySelector(':scope > div.shrink-0');
+        if (rightBox) {
+          rightBox.insertBefore(tools, rightBox.firstChild);
+          return;
+        }
+        const sendWrap = footer.querySelector('[data-testid="chat-composer-send-wrapper"]') || footer.lastElementChild;
+        tools.style.marginLeft = 'auto';
+        if (sendWrap && sendWrap.parentElement === footer) footer.insertBefore(tools, sendWrap);
+        else footer.appendChild(tools);
+      };
+
+      const renderAllButtons = () => {
+        document.querySelectorAll('[data-sh-tools="1"]').forEach(renderButtonContent);
+        if (openPopover && openPopover.kind === 'ctx') {
+          const pop = document.getElementById('snowhalo-popover');
+          if (pop) {
+            fillContextPopover(pop, openPopover.cascadeId || '');
+            positionPopover(pop, openPopover.anchor);
+          }
+        }
+      };
+
+      const syncComposerControls = () => {
+        syncRaf = 0;
+        if (!location.protocol.startsWith('http')) return;
+        ensureStyle();
+        document.querySelectorAll('.agy-composer-footer').forEach(mountToolsInFooter);
+      };
+
+      const scheduleSync = () => {
+        if (syncRaf) return;
+        syncRaf = requestAnimationFrame(syncComposerControls);
+      };
+
+      window.__snowhaloSyncState = (next) => {
+        if (next && typeof next === 'object') {
+          shState = { ...shState, ...next };
+          window.__snowhaloMarkdownMenu = shState.markdownMenu !== false;
+          renderAllButtons();
+        }
+      };
+)JS") + std::string(R"JS(
+      // Existing Markdown file right-click Explorer reveal menu
       const menuId = 'snowhalo-ctx-menu';
-      const closeMenu = () => { const m = document.getElementById(menuId); if (m) m.remove(); };
+      const closeMdMenu = () => { const m = document.getElementById(menuId); if (m) m.remove(); };
       const extractPath = (target) => {
         const a = target?.closest?.('a[href]');
         if (a) {
           const href = a.getAttribute('href') || '';
-          if (/^file:\\/\\//i.test(href)) {
-            let p = decodeURIComponent(href.replace(/^file:\\/+/i, '')).split(/[?#]/)[0];
-            if (/^\\/[A-Za-z]:/.test(p)) p = p.slice(1);
-            return p.replace(/\\//g, '\\\\');
+          if (/^file:\/\//i.test(href)) {
+            let p = decodeURIComponent(href.replace(/^file:\/\/+/i, '')).split(/[?#]/)[0];
+            if (/^\/[A-Za-z]:/.test(p)) p = p.slice(1);
+            return p.replace(/\//g, '\\');
           }
         }
         const sel = (window.getSelection?.()?.toString() || '').trim();
         const cand = sel || (target?.closest?.('code, a, span, p, li, td')?.textContent || '').trim();
-        const m = cand.match(/^([A-Za-z]:[\\\\\\/][^<>:"|?*\\r\\n]+|\\\\\\\\[^\\\\\\/]+[\\\\\\/][^<>:"|?*\\r\\n]+)/);
+        const m = cand.match(/^([A-Za-z]:[\\/][^<>:"|?*\r\n]+|\\\\[^\\/]+[\\/][^<>:"|?*\r\n]+)/);
         if (!m) return '';
         let p = m[1].trim().replace(/[),.;:'"]+$/, '');
-        p = p.replace(/#L\\d+(?:-L?\\d+)?$/i, '').replace(/:\\d+(?::\\d+)?$/, '');
-        return p.replace(/\\//g, '\\\\');
+        p = p.replace(/#L\d+(?:-L?\d+)?$/i, '').replace(/:\d+(?::\d+)?$/, '');
+        return p.replace(/\//g, '\\');
       };
-      document.addEventListener('click', closeMenu, true);
-      document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(); }, true);
+
+      document.addEventListener('click', (e) => {
+        closeMdMenu();
+        const pop = document.getElementById('snowhalo-popover');
+        if (pop && !pop.contains(e.target) && !(openPopover && openPopover.anchor.contains(e.target))) {
+          closePopover();
+        }
+      }, true);
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') { closeMdMenu(); closePopover(); }
+      }, true);
       document.addEventListener('contextmenu', (e) => {
-        closeMenu();
+        closeMdMenu();
         if (window.__snowhaloMarkdownMenu === false) return;
         const fsPath = extractPath(e.target);
         if (!fsPath) return;
@@ -140,15 +793,30 @@ const char* HookScript() {
           });
           btn.onmouseenter = () => { btn.style.background = 'rgba(255,255,255,0.1)'; };
           btn.onmouseleave = () => { btn.style.background = 'transparent'; };
-          btn.onclick = (ev) => { ev.stopPropagation(); closeMenu(); onClick(); };
+          btn.onclick = (ev) => { ev.stopPropagation(); closeMdMenu(); onClick(); };
           return btn;
         };
         menu.appendChild(mkItem('在资源管理器中打开', () => console.debug('__SNOWHALO_REVEAL__:' + fsPath)));
         menu.appendChild(mkItem('复制路径', () => navigator.clipboard?.writeText(fsPath).catch(() => {})));
         (document.body || document.documentElement).appendChild(menu);
       }, true);
-    })()`;
 
+      if (location.protocol.startsWith('http')) {
+        const obs = new MutationObserver(scheduleSync);
+        obs.observe(document.documentElement, { childList: true, subtree: true });
+        syncComposerControls();
+        sendCmd({ action: 'sync' });
+        setTimeout(refreshContextUsage, 900);
+        pollTimer = setInterval(() => {
+          if (document.visibilityState === 'visible') {
+            void refreshContextUsage();
+            sendCmd({ action: 'sync' });
+          }
+        }, 4500);
+      }
+    }
+
+    const pageJs = '(' + snowhaloPageBootstrap.toString() + ')();';
     const attach = (wc) => {
       if (!wc || wc.isDestroyed() || wc.__snowhaloAttached) return;
       wc.__snowhaloAttached = true;
@@ -156,25 +824,24 @@ const char* HookScript() {
         if (wc.isDestroyed()) return;
         const u = wc.getURL?.() || '';
         if (!u || u.startsWith('data:')) return;
-        const flag = globalThis.__snowhaloMarkdownMenu !== false;
-        wc.executeJavaScript(`window.__snowhaloMarkdownMenu=${flag};`, true).catch(() => {});
-        wc.executeJavaScript(pageJs, true).catch(() => {});
+        wc.executeJavaScript(pageJs, true).then(() => pushState(wc)).catch(() => {});
       };
       wc.on('did-finish-load', inject);
       wc.on('dom-ready', inject);
       wc.on('console-message', (_ev, _level, msg) => {
-        if (typeof msg !== 'string' || !msg.startsWith('__SNOWHALO_REVEAL__:')) return;
-        const target = msg.slice('__SNOWHALO_REVEAL__:'.length).trim();
-        if (!target) return;
-        try {
-          if (fs.existsSync(target)) {
-            if (fs.statSync(target).isDirectory()) shell.openPath(target).catch(() => {});
-            else shell.showItemInFolder(target);
-          } else {
-            const parent = path.dirname(target);
-            if (fs.existsSync(parent)) shell.openPath(parent).catch(() => {});
-          }
-        } catch (_) {}
+        if (typeof msg !== 'string') return;
+        if (msg.startsWith('__SNOWHALO_REVEAL__:')) {
+          revealPath(msg.slice('__SNOWHALO_REVEAL__:'.length).trim());
+          return;
+        }
+        if (msg.startsWith('__SNOWHALO_CMD__:')) {
+          try {
+            const cmd = JSON.parse(msg.slice('__SNOWHALO_CMD__:'.length));
+            if (cmd.action === 'sync') pushState(wc);
+            else if (cmd.action === 'set-sandbox') applySandboxPreset(cmd);
+            else if (cmd.action === 'open-explorer') revealPath(cmd.path);
+          } catch (_) {}
+        }
       });
       inject();
     };
@@ -188,7 +855,8 @@ const char* HookScript() {
         String(error && error.stack || error) + '\n');
     } catch (_) {}
   }
-})();)JS";
+})();)JS");
+    return script;
 }
 
 void OnClosed(void* handle) {
@@ -196,14 +864,19 @@ void OnClosed(void* handle) {
 }
 
 void OnUvAsync(void* handle) {
-    bool toggleOnly = InterlockedExchange(&g_modeToggleOnly, 0) != 0;
+    bool syncOnly = InterlockedExchange(&g_syncPending, 0) != 0;
     bool mdEnabled = InterlockedCompareExchange(&g_markdownMenuEnabled, 0, 0) != 0;
-    std::string toggleJs = std::string(
+    bool ctxEnabled = InterlockedCompareExchange(&g_contextDisplayEnabled, 0, 0) != 0;
+
+    std::string syncJs = std::string(
         "(() => { globalThis.__snowhaloMarkdownMenu = ") + (mdEnabled ? "true" : "false") +
-        "; try { const { webContents } = process.getBuiltinModule('module').createRequire(process.execPath)('electron');"
-        " webContents.getAllWebContents().forEach((wc) => { if (!wc.isDestroyed()) wc.executeJavaScript('window.__snowhaloMarkdownMenu=" +
-        (mdEnabled ? "true" : "false") + ";', true).catch(() => {}); }); } catch (_) {} })();";
-    const char* src = toggleOnly ? toggleJs.c_str() : HookScript();
+        "; globalThis.__snowhaloContextDisplay = " + (ctxEnabled ? "true" : "false") +
+        "; if (globalThis.__snowhaloPushState) globalThis.__snowhaloPushState(); })();";
+
+    const std::string& full = HookScript();
+    const char* src = syncOnly ? syncJs.c_str() : full.c_str();
+    size_t len = syncOnly ? syncJs.size() : full.size();
+
     void* isolate = g_api.current();
     if (isolate && src) {
         alignas(16) unsigned char scope[256]{};
@@ -216,7 +889,7 @@ void OnUvAsync(void* handle) {
         void* result = nullptr;
         g_api.context(isolate, &ctx);
         if (ctx) {
-            g_api.new_string(&str, isolate, src, 0, static_cast<int>(strlen(src)));
+            g_api.new_string(&str, isolate, src, 0, static_cast<int>(len));
             if (str) g_api.compile(&compiled, ctx, str, nullptr);
             if (compiled) g_api.run(compiled, &result, ctx);
         }
@@ -224,6 +897,22 @@ void OnUvAsync(void* handle) {
         g_api.scope_dtor(scope);
     }
     g_api.close(handle, OnClosed);
+}
+
+void PostSyncUv() {
+    if (!g_apiLoaded) return;
+    void* uvLoop = g_api.loop();
+    if (!uvLoop) return;
+    void* handle = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, g_api.handle_size(1));
+    if (!handle) return;
+    InterlockedExchange(&g_syncPending, 1);
+    if (g_api.async_init(uvLoop, handle, OnUvAsync) != 0) {
+        HeapFree(GetProcessHeap(), 0, handle);
+        return;
+    }
+    if (g_api.async_send(handle) != 0) {
+        g_api.close(handle, OnClosed);
+    }
 }
 
 void CALLBACK OnUiThread(HWND window, UINT, UINT_PTR timer, DWORD) {
@@ -253,21 +942,10 @@ void CALLBACK OnUiThread(HWND window, UINT, UINT_PTR timer, DWORD) {
 
 } // namespace
 
-void SetMarkdownMenuEnabled(bool enabled) {
-    InterlockedExchange(&g_markdownMenuEnabled, enabled ? 1 : 0);
-    if (!g_apiLoaded) return;
-    void* uvLoop = g_api.loop();
-    if (!uvLoop) return;
-    void* handle = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, g_api.handle_size(1));
-    if (!handle) return;
-    InterlockedExchange(&g_modeToggleOnly, 1);
-    if (g_api.async_init(uvLoop, handle, OnUvAsync) != 0) {
-        HeapFree(GetProcessHeap(), 0, handle);
-        return;
-    }
-    if (g_api.async_send(handle) != 0) {
-        g_api.close(handle, OnClosed);
-    }
+void SyncConfig(bool markdownMenuEnabled, bool contextDisplayEnabled) {
+    InterlockedExchange(&g_markdownMenuEnabled, markdownMenuEnabled ? 1 : 0);
+    InterlockedExchange(&g_contextDisplayEnabled, contextDisplayEnabled ? 1 : 0);
+    PostSyncUv();
 }
 
 void Install(HWND mainWindow) {

@@ -46,7 +46,7 @@ void Discover() {
         g_mainWindow = found.main;
     }
     if (g_mainWindow) {
-        SnowHalo::WebContentsHook::SetMarkdownMenuEnabled(g_config.markdownContextMenu);
+        SnowHalo::WebContentsHook::SyncConfig(g_config.markdownContextMenu, g_config.contextDisplay);
         SnowHalo::WebContentsHook::Install(g_mainWindow);
     }
 }
@@ -73,7 +73,7 @@ void ReloadConfig() {
     SnowHalo::ProxyLogger::SetLevel(g_config.logLevel);
     SnowHalo::ProcessHook::UpdateConfig(g_config);
     SnowHalo::ProxyHook::UpdateConfig(g_config);
-    SnowHalo::WebContentsHook::SetMarkdownMenuEnabled(g_config.markdownContextMenu);
+    SnowHalo::WebContentsHook::SyncConfig(g_config.markdownContextMenu, g_config.contextDisplay);
 }
 
 LRESULT CALLBACK SinkProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {

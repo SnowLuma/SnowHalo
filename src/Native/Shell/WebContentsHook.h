@@ -3,6 +3,6 @@
 
 namespace SnowHalo::WebContentsHook {
 void Install(HWND mainWindow);
-void SetMarkdownMenuEnabled(bool enabled);
+void SyncConfig(bool markdownMenuEnabled, bool contextDisplayEnabled);
 void Reset();
 }

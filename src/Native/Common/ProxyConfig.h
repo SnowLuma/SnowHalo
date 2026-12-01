@@ -44,6 +44,7 @@ struct ProxyConfig {
     bool trafficLogging = false;
     bool unrestrictedSandbox = true;
     bool markdownContextMenu = true;
+    bool contextDisplay = true;
 };
 
 inline std::wstring Utf8ToWide(const std::string& s) {
@@ -165,6 +166,7 @@ inline ProxyConfig LoadProxyConfig(const std::wstring& path = GetDefaultProxyCon
     cfg.unrestrictedSandbox = root.Bool("unrestricted_sandbox", cfg.unrestrictedSandbox);
     if (auto ext = root.Get("extensions"); ext && ext->kind == Json::Kind::Object) {
         cfg.markdownContextMenu = ext->Bool("markdown_context_menu", cfg.markdownContextMenu);
+        cfg.contextDisplay = ext->Bool("context_display", cfg.contextDisplay);
     }
     return cfg;
 }
