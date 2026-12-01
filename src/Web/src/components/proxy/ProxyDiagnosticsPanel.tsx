@@ -13,15 +13,15 @@ interface Props {
 
 export function ProxyDiagnosticsPanel({ busy, proxyProbe, diag, onProbeProxy, onProbeGoogle }: Props) {
   return (
-    <SectionBlock title="连通性诊断">
+    <SectionBlock title="连接检测">
       <div className="field-row">
-        <span className="field-label">测试</span>
+        <span className="field-label">可用性</span>
         <div className="field-control" style={{ justifyContent: 'flex-start' }}>
           <ActionButton size="small" disabled={!!busy} loading={busy === 'probe-proxy'} onClick={onProbeProxy}>
-            代理握手
+            本地代理
           </ActionButton>
           <ActionButton variant="primary" size="small" disabled={!!busy} loading={busy === 'probe-google'} onClick={onProbeGoogle}>
-            Google / Antigravity
+            Google 服务
           </ActionButton>
           {proxyProbe && <StatusPill tone={proxyProbe.ok ? 'live' : 'bad'} label={proxyProbe.message} />}
         </div>
@@ -31,10 +31,10 @@ export function ProxyDiagnosticsPanel({ busy, proxyProbe, diag, onProbeProxy, on
         <div className="diag-grid">
           <div className="diag-item">
             <div className="diag-item-head">
-              <strong>出口 ({diag.egress.via})</strong>
+              <strong>出口节点（{diag.egress.via === 'proxy' ? '代理' : '直连'}）</strong>
               <StatusPill
                 tone={diag.egress.ok ? (diag.egress.isDatacenter ? 'warn' : 'live') : 'bad'}
-                label={diag.egress.ok ? (diag.egress.isDatacenter ? '机房' : 'ISP') : '失败'}
+                label={diag.egress.ok ? (diag.egress.isDatacenter ? '机房 IP' : '原生 IP') : '检测失败'}
               />
             </div>
             <p className="mono">

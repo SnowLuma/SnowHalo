@@ -9,7 +9,8 @@ internal sealed record RunningStatus(
     bool ShellInjected,
     List<ProcessSnapshot> Processes,
     string? Error,
-    long Version);
+    long Version,
+    long TotalMemoryMb = 0);
 
 internal sealed class DesktopRuntime(Control dispatcher, Func<string?> getConfiguredExecutable) : IDisposable
 {
@@ -148,10 +149,11 @@ internal sealed class DesktopRuntime(Control dispatcher, Func<string?> getConfig
             && Status.MainPid == info.MainPid
             && Status.ShellInjected == info.ShellInjected
             && Status.Error == info.Error
+            && Math.Abs(Status.TotalMemoryMb - info.TotalMemoryMb) < 16
             && Status.Processes.Count == info.Processes.Count
             && Status.Processes.Zip(info.Processes).All(pair => pair.First == pair.Second);
         if (same) return;
-        Status = new(info.Running, info.MainPid, info.ShellInjected, info.Processes, info.Error, Status.Version + 1);
+        Status = new(info.Running, info.MainPid, info.ShellInjected, info.Processes, info.Error, Status.Version + 1, info.TotalMemoryMb);
         Changed?.Invoke(Status);
     }
 

@@ -16,6 +16,7 @@ export interface Running {
   processes: ProcessSnapshot[];
   error: string | null;
   version: number;
+  totalMemoryMb?: number;
 }
 
 export interface ProxyEndpointSettings {
@@ -161,6 +162,33 @@ export interface ShortcutStatus {
 
 export type Appearance = Pick<Preferences, 'transparentBackground' | 'backgroundTransparency'>;
 
+export interface TraceHop {
+  name: string;
+  detail: string;
+  latencyMs: number;
+  state: 'ok' | 'warn' | 'bad' | 'idle';
+}
+
+export interface NetworkTraceResult {
+  ok: boolean;
+  fromCache: boolean;
+  cacheState: string;
+  totalMs: number;
+  exitIp: string | null;
+  colo: string | null;
+  country: string | null;
+  checkedAt: string;
+  hops: TraceHop[];
+}
+
+export interface TimeAnalyticsSnapshot {
+  total24h: number;
+  total7d: number;
+  hourly24: number[];
+  daily7: number[];
+  updatedAt: string;
+}
+
 export interface State {
   app: { version: string; installed: boolean };
   client: { executable: string | null; error: string | null };
@@ -170,6 +198,8 @@ export interface State {
   liveAccount: LiveAccount;
   accounts: AccountSummary[];
   sandbox: SandboxStatus;
+  networkTrace: NetworkTraceResult | null;
+  timeAnalytics: TimeAnalyticsSnapshot;
   preferences: Preferences;
   autoStartEnabled: boolean;
   backdropAvailable: boolean;

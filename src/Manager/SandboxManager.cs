@@ -13,6 +13,13 @@ internal sealed record CodeSandboxSettings(
     List<string> DenyGrants,
     bool IsFullyUnrestricted);
 
+internal sealed record TimeAnalyticsSnapshot(
+    int Total24h,
+    int Total7d,
+    int[] Hourly24,
+    int[] Daily7,
+    string UpdatedAt);
+
 internal sealed record SandboxStatus(
     CodeSandboxSettings CodeSandbox,
     string GeminiConfigPath);
@@ -27,6 +34,54 @@ internal sealed class SandboxManager
     public string GeminiConfigPath => Path.Combine(GeminiDir, "config", "config.json");
 
     public SandboxStatus GetStatus() => new(ReadCodeSandboxSettings(), GeminiConfigPath);
+
+    public static TimeAnalyticsSnapshot ReadTimeAnalytics()
+    {
+        var hourly = new int[24];
+        var daily = new int[7];
+        var convDir = Path.Combine(GeminiDir, "antigravity", "conversations");
+        var nowUtc = DateTime.UtcNow;
+        var nowLocalDate = DateTime.Now.Date;
+        int total24 = 0, total7d = 0;
+
+        if (Directory.Exists(convDir))
+        {
+            try
+            {
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var files = new DirectoryInfo(convDir)
+                    .EnumerateFiles()
+                    .Where(f => f.Extension.Equals(".db", StringComparison.OrdinalIgnoreCase)
+                             || f.Extension.Equals(".pb", StringComparison.OrdinalIgnoreCase))
+                    .OrderByDescending(f => f.LastWriteTimeUtc);
+
+                foreach (var f in files)
+                {
+                    var key = Path.GetFileNameWithoutExtension(f.Name);
+                    if (!seen.Add(key)) continue;
+
+                    var mtimeUtc = f.LastWriteTimeUtc;
+                    var ageHours = (nowUtc - mtimeUtc).TotalHours;
+                    if (ageHours is >= 0 and < 24)
+                    {
+                        int idx24 = Math.Clamp(23 - (int)Math.Floor(ageHours), 0, 23);
+                        hourly[idx24]++;
+                        total24++;
+                    }
+
+                    int dayDiff = (nowLocalDate - mtimeUtc.ToLocalTime().Date).Days;
+                    if (dayDiff is >= 0 and < 7)
+                    {
+                        daily[6 - dayDiff]++;
+                        total7d++;
+                    }
+                }
+            }
+            catch { }
+        }
+
+        return new TimeAnalyticsSnapshot(total24, total7d, hourly, daily, DateTimeOffset.UtcNow.ToString("O"));
+    }
 
     public CodeSandboxSettings ReadCodeSandboxSettings()
     {

@@ -280,9 +280,56 @@
   display: block;
 }
 .svg-cap { font-size: 11px; fill: var(--muted); }
+.svg-sub { font-size: 10.5px; fill: var(--dim); opacity: 0.86; }
 .svg-val { font-size: 11px; font-weight: 600; fill: var(--text); }
 .svg-big-num { font: 600 18px var(--mono); fill: var(--text); }
-.svg-mid-num { font: 600 14px var(--mono); fill: var(--text); }
+
+.sh-trace-flow {
+  stroke-dasharray: 5 11;
+  animation: shTraceFlow 2.2s linear infinite;
+}
+.sh-orbit-slow {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: shOrbitRotate 28s linear infinite;
+}
+.sh-pulse {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: shPulseBreath 2.6s ease-in-out infinite;
+}
+.sh-wave-scroll {
+  animation: shWaveSlide 14s linear infinite;
+}
+.sh-wave-idle {
+  animation: shWaveSlide 24s linear infinite;
+  opacity: 0.55;
+}
+.sh-radar-breath {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: shRadarBreath 4.5s ease-in-out infinite;
+}
+
+@keyframes shTraceFlow {
+  from { stroke-dashoffset: 32; }
+  to { stroke-dashoffset: 0; }
+}
+@keyframes shOrbitRotate {
+  to { transform: rotate(360deg); }
+}
+@keyframes shPulseBreath {
+  0%, 100% { transform: scale(0.9); opacity: 0.55; }
+  50% { transform: scale(1.18); opacity: 1; }
+}
+@keyframes shWaveSlide {
+  from { transform: translateX(0); }
+  to { transform: translateX(-288px); }
+}
+@keyframes shRadarBreath {
+  0%, 100% { opacity: 0.85; transform: scale(0.985); }
+  50% { opacity: 1; transform: scale(1.015); }
+}
 
 .profile-field-link {
   border: 0;

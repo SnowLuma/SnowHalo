@@ -17,6 +17,7 @@ import type {
   Appearance,
   CodeSandboxSettings,
   GoogleAvailabilityResult,
+  NetworkTraceResult,
   Preferences,
   ProxyProbeResult,
   Running,
@@ -66,6 +67,14 @@ export function App() {
   const triggerRef = useRef<HTMLElement | null>(null);
   const { busy, execute } = useOperations();
 
+  function refreshTraceInBackground() {
+    void send<NetworkTraceResult>('trace-network')
+      .then((networkTrace) => {
+        setState((prev) => prev && { ...prev, networkTrace });
+      })
+      .catch(() => {});
+  }
+
   async function refresh() {
     const data = await send<State>('state');
     if (latestRunning.current && latestRunning.current.version > data.running.version) {
@@ -74,6 +83,10 @@ export function App() {
     latestRunning.current = data.running;
     setState(data);
     setLoadError('');
+    const cachedAt = data.networkTrace?.checkedAt ? Date.parse(data.networkTrace.checkedAt) : 0;
+    if (!data.networkTrace || Date.now() - cachedAt > 120_000) {
+      refreshTraceInBackground();
+    }
     return data;
   }
 
@@ -231,6 +244,7 @@ export function App() {
       const res = await send<{ config: SnowHaloProxyConfig; sandbox: SandboxStatus }>('save-proxy-config', { payload: next });
       setState((prev) => prev && { ...prev, proxyConfig: res.config, sandbox: res.sandbox });
       setToast({ message: '已保存' });
+      refreshTraceInBackground();
     });
   }
 
@@ -367,7 +381,6 @@ export function App() {
                     onLaunch={() => runClientAction('launch', 'launch-antigravity')}
                     onRestart={() => runClientAction('restart', 'restart-antigravity')}
                     onStop={() => runClientAction('stop', 'stop-antigravity')}
-                    onProbeGoogle={() => void probeGoogle()}
                     onNavigateTab={setTab}
                   />
                 </section>

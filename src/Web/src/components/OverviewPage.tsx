@@ -11,7 +11,6 @@ interface Props {
   onLaunch(): void;
   onRestart(): void;
   onStop(): void;
-  onProbeGoogle(): void;
   onNavigateTab(tab: 'app' | 'accounts' | 'processes' | 'network' | 'sandbox' | 'extensions'): void;
 }
 
@@ -31,7 +30,6 @@ export function OverviewPage({
   onLaunch,
   onRestart,
   onStop,
-  onProbeGoogle,
   onNavigateTab
 }: Props) {
   const { running, proxyConfig, sandbox, accounts, client, preferences } = state;
@@ -48,22 +46,16 @@ export function OverviewPage({
       <PageHero
         title="Antigravity"
         actions={
-          <>
-            <ActionButton size="small" disabled={!!busy} loading={busy === 'probe-google'} onClick={onProbeGoogle}>
-              诊断
+          !running.running ? (
+            <ActionButton variant="primary" disabled={!!busy} loading={busy === 'launch'} onClick={onLaunch}>
+              启动
             </ActionButton>
-            {!running.running ? (
-              <ActionButton variant="primary" disabled={!!busy} loading={busy === 'launch'} onClick={onLaunch}>
-                启动
-              </ActionButton>
-            ) : (
-              <>
-                <ActionButton variant="primary" disabled={!!busy} onClick={onLaunch}>激活</ActionButton>
-                <ActionButton disabled={!!busy} loading={busy === 'restart'} onClick={onRestart}>重启</ActionButton>
-                <ActionButton variant="danger" disabled={!!busy} onClick={onStop}>关闭</ActionButton>
-              </>
-            )}
-          </>
+          ) : (
+            <>
+              <ActionButton disabled={!!busy} loading={busy === 'restart'} onClick={onRestart}>重启</ActionButton>
+              <ActionButton variant="danger" disabled={!!busy} onClick={onStop}>关闭</ActionButton>
+            </>
+          )
         }
       />
 

@@ -81,6 +81,8 @@ internal sealed class ManagerActions(
                 var cfgForCheck = proxyStore.Read();
                 var token = await accountManager.ResolveFreshAccessTokenAsync(cfgForCheck.Proxy);
                 return await ProxyDiagnostics.CheckGoogleAvailabilityAsync(cfgForCheck.Proxy, token);
+            case "trace-network":
+                return await ProxyDiagnostics.TraceNetworkAsync(proxyStore.Read().Proxy, dataDirectory);
 
             // Account management
             case "import-account":
@@ -190,6 +192,8 @@ internal sealed class ManagerActions(
         var running = await runtime.RefreshAsync();
         var clientExecutable = Preferences.AntigravityExecutable ?? runtime.LastExecutable;
         var shortcut = await Task.Run(() => _shortcuts.Inspect(proxyStore.ProxyConfigPath, clientExecutable));
+        var networkTrace = await Task.Run(() => ProxyDiagnostics.ReadCachedTrace(dataDirectory));
+        var timeAnalytics = await Task.Run(SandboxManager.ReadTimeAnalytics);
 
         return new
         {
@@ -201,6 +205,8 @@ internal sealed class ManagerActions(
             liveAccount = live,
             accounts,
             sandbox,
+            networkTrace,
+            timeAnalytics,
             preferences = Preferences,
             autoStartEnabled = AutoStart.IsEnabled(),
             backdropAvailable = backdropAttached()

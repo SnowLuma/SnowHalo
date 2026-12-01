@@ -58,27 +58,27 @@ export function ProxyConfigSubPage({ kind, config, busy, onBack, onSave, onDetec
             loading={busy === 'save-proxy-config'}
             onClick={() => void commit()}
           >
-            保存并热更新
+            保存设置
           </ActionButton>
         </>
       }
     >
       {kind === 'proxy-server' && (
-        <SectionBlock title="上游节点">
+        <SectionBlock title="代理服务器">
           <SwitchRow
-            label="启用精确代理"
+            label="启用代理"
             checked={draft.proxy.enabled}
             onChange={(enabled) => setDraft({ ...draft, proxy: { ...draft.proxy, enabled } })}
           />
-          <SettingRow label="代理协议">
+          <SettingRow label="协议">
             <select
               value={draft.proxy.type}
               onChange={(e) =>
                 setDraft({ ...draft, proxy: { ...draft.proxy, type: e.currentTarget.value as 'socks5' | 'http' } })
               }
             >
-              <option value="socks5">SOCKS5（自动本地桥接兼容）</option>
-              <option value="http">HTTP CONNECT</option>
+              <option value="socks5">SOCKS5</option>
+              <option value="http">HTTP</option>
             </select>
           </SettingRow>
           <SettingRow label="地址与端口">

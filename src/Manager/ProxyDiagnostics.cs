@@ -21,6 +21,19 @@ internal sealed record EgressIpResult(
     bool IsDatacenter,
     string? Error);
 
+internal sealed record TraceHop(string Name, string Detail, long LatencyMs, string State);
+
+internal sealed record NetworkTraceResult(
+    bool Ok,
+    bool FromCache,
+    string CacheState,
+    long TotalMs,
+    string? ExitIp,
+    string? Colo,
+    string? Country,
+    DateTimeOffset CheckedAt,
+    List<TraceHop> Hops);
+
 internal sealed record LayerCheckResult(string State, string Reason, string Detail);
 
 internal sealed record GoogleAvailabilityResult(
@@ -279,4 +292,98 @@ internal static class ProxyDiagnostics
 
     private static string TryStr(JsonElement root, string key) =>
         root.TryGetProperty(key, out var p) && p.ValueKind == JsonValueKind.String ? (p.GetString() ?? "") : "";
+
+    private static readonly JsonSerializerOptions TraceJsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        WriteIndented = true,
+        PropertyNameCaseInsensitive = true
+    };
+
+    public static NetworkTraceResult? ReadCachedTrace(string dataDirectory)
+    {
+        var path = Path.Combine(dataDirectory, "trace-cache.json");
+        var cached = LocalFiles.ReadJson<NetworkTraceResult>(path, TraceJsonOptions);
+        return cached is null ? null : cached with { FromCache = true, CacheState = "HIT" };
+    }
+
+    public static async Task<NetworkTraceResult> TraceNetworkAsync(ProxyEndpointSettings proxy, string dataDirectory)
+    {
+        var hops = new List<TraceHop> { new("本机", "客户端", 0, "ok") };
+        long proxyMs = 0;
+        bool proxyOk = true;
+        if (proxy.Enabled)
+        {
+            var probe = await TestProxyAsync(proxy);
+            proxyMs = probe.LatencyMs;
+            proxyOk = probe.Ok;
+            hops.Add(new("本地代理", $"{proxy.Type.ToUpperInvariant()} {proxy.Port}", proxyMs, proxyOk ? "ok" : "bad"));
+        }
+        else
+        {
+            hops.Add(new("出站方式", "直连", 0, "ok"));
+        }
+
+        string? ip = null, colo = null, country = null;
+        long edgeMs = 0, googleMs = 0;
+        bool edgeOk = false, googleOk = false;
+
+        if (proxyOk)
+        {
+            try
+            {
+                using var edgeClient = CreateHttpClient(proxy, 6000);
+                var sw = Stopwatch.StartNew();
+                var traceText = await edgeClient.GetStringAsync("https://www.cloudflare.com/cdn-cgi/trace");
+                edgeMs = sw.ElapsedMilliseconds;
+                foreach (var line in traceText.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var eq = line.IndexOf('=');
+                    if (eq <= 0) continue;
+                    var k = line[..eq].Trim();
+                    var v = line[(eq + 1)..].Trim();
+                    if (k == "ip") ip = v;
+                    else if (k == "colo") colo = v;
+                    else if (k == "loc") country = v;
+                }
+                edgeOk = !string.IsNullOrWhiteSpace(colo) || !string.IsNullOrWhiteSpace(ip);
+            }
+            catch { }
+            hops.Add(new("边缘路由", string.IsNullOrWhiteSpace(colo) ? "未知" : $"{colo}{(string.IsNullOrWhiteSpace(country) ? "" : $" · {country}")}", edgeMs, edgeOk ? "ok" : "warn"));
+
+            try
+            {
+                using var gClient = CreateHttpClient(proxy, 6000);
+                var sw = Stopwatch.StartNew();
+                using var resp = await gClient.GetAsync("https://www.gstatic.com/generate_204");
+                googleMs = sw.ElapsedMilliseconds;
+                googleOk = resp.IsSuccessStatusCode || resp.StatusCode == HttpStatusCode.NoContent;
+            }
+            catch { }
+            hops.Add(new("Google", googleOk ? "HTTP 204" : "不可达", googleMs, googleOk ? "ok" : "bad"));
+        }
+        else
+        {
+            hops.Add(new("边缘路由", "未连通", 0, "idle"));
+            hops.Add(new("Google", "未连通", 0, "idle"));
+        }
+
+        var result = new NetworkTraceResult(
+            proxyOk && googleOk,
+            false,
+            "LIVE",
+            Math.Max(googleMs, edgeMs),
+            ip,
+            colo,
+            country,
+            DateTimeOffset.UtcNow,
+            hops);
+
+        try
+        {
+            LocalFiles.WriteText(Path.Combine(dataDirectory, "trace-cache.json"), JsonSerializer.Serialize(result, TraceJsonOptions));
+        }
+        catch { }
+
+        return result;
+    }
 }

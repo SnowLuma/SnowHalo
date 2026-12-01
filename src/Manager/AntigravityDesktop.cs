@@ -16,7 +16,8 @@ internal sealed record ClientRuntimeInfo(
     bool ShellInjected,
     List<ProcessSnapshot> Processes,
     string? Executable,
-    string? Error);
+    string? Error,
+    long TotalMemoryMb = 0);
 
 internal static class AntigravityDesktop
 {
@@ -115,8 +116,10 @@ internal static class AntigravityDesktop
         catch (UserError ue) { error = ue.Message; }
 
         var shellPid = FindShellPid();
-        var list = BuildProcessTree(shellPid);
+        var all = SnapshotAllProcesses();
+        var list = BuildProcessTree(shellPid, all);
         int? mainPid = shellPid ?? list.FirstOrDefault(p => p.Name.Equals("Antigravity", StringComparison.OrdinalIgnoreCase) && p.Depth == 0)?.Pid;
+        long memMb = SumProcessMemoryMb(all);
 
         return new ClientRuntimeInfo(
             list.Count > 0,
@@ -124,14 +127,31 @@ internal static class AntigravityDesktop
             shellPid.HasValue || list.Any(p => p.Injected),
             list,
             exe,
-            error);
+            error,
+            memMb);
     }
 
     private sealed record RawProc(int Pid, int ParentPid, string ExeName, string BaseName);
 
-    private static List<ProcessSnapshot> BuildProcessTree(int? shellPid)
+    private static long SumProcessMemoryMb(List<RawProc> all)
     {
-        var all = SnapshotAllProcesses();
+        long totalBytes = 0;
+        foreach (var raw in all)
+        {
+            if (!raw.BaseName.Equals("Antigravity", StringComparison.OrdinalIgnoreCase) && !IsLanguageServerName(raw.BaseName))
+                continue;
+            try
+            {
+                using var proc = Process.GetProcessById(raw.Pid);
+                totalBytes += proc.WorkingSet64;
+            }
+            catch { }
+        }
+        return totalBytes / (1024 * 1024);
+    }
+
+    private static List<ProcessSnapshot> BuildProcessTree(int? shellPid, List<RawProc> all)
+    {
         var byPid = all.ToDictionary(p => p.Pid);
         var childrenMap = new Dictionary<int, List<RawProc>>();
         foreach (var p in all)

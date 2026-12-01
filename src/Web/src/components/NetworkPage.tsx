@@ -41,7 +41,7 @@ export function NetworkPage({
               loading={busy === 'probe-proxy'}
               onClick={() => void onProbeProxy()}
             >
-              代理握手
+              测试本地代理
             </ActionButton>
             <ActionButton
               variant="primary"
@@ -49,30 +49,30 @@ export function NetworkPage({
               loading={busy === 'probe-google'}
               onClick={() => void onProbeGoogle()}
             >
-              连通性诊断
+              检测服务连通性
             </ActionButton>
           </>
         }
       />
 
-      <SectionBlock title="精确代理（Electron + 后端）">
+      <SectionBlock title="代理设置">
         <SwitchRow
-          label="启用精确代理"
+          label="启用代理"
           checked={cfg.proxy.enabled}
           disabled={!!busy}
           onChange={(enabled) => void onSaveConfig({ ...cfg, proxy: { ...cfg.proxy, enabled } })}
         />
 
         <DrillRow
-          label="节点与协议"
+          label="服务器地址"
           mono
-          summary={`${cfg.proxy.type.toUpperCase()} ${cfg.proxy.host}:${cfg.proxy.port}${cfg.proxy.type === 'socks5' ? ' · SOCKS5 自动兼容' : ''}`}
+          summary={`${cfg.proxy.type.toUpperCase()} · ${cfg.proxy.host}:${cfg.proxy.port}`}
           onClick={() => onOpenSub('proxy-server')}
         />
 
         <DrillRow
           label="绕过与超时"
-          summary={`${cfg.proxy_rules.routing.use_default_private ? '绕过内网与回环' : '不绕过内网'} · 连接超时 ${cfg.timeout.connect}ms`}
+          summary={`${cfg.proxy_rules.routing.use_default_private ? '绕过本地与局域网' : '全部走代理'} · 超时 ${cfg.timeout.connect} ms`}
           onClick={() => onOpenSub('proxy-routing')}
         />
       </SectionBlock>
