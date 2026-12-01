@@ -526,15 +526,13 @@ const std::string& HookScript() {
               if (!resp || !resp.ok || typeof resp.clone !== 'function') return;
               const ct = (resp.headers && resp.headers.get && resp.headers.get('content-type')) || '';
               if (!ct.includes('json')) return;
-              if (!/(GetCascadeTrajectory|GetAllCascadeTrajectories|GetCascadeModelConfigData|GetUserStatus)/.test(url)) return;
+              if (!/(GetAllCascadeTrajectories|GetCascadeModelConfigData|GetUserStatus)/.test(url)) return;
               resp.clone().json().then((json) => {
                 if (!json || typeof json !== 'object') return;
                 if (url.includes('GetAllCascadeTrajectories') && json.trajectorySummaries) {
                   summaryByCascade = json.trajectorySummaries;
                 } else if (url.includes('GetCascadeModelConfigData') || url.includes('GetUserStatus')) {
                   updateModelConfigs(json);
-                } else if (reqCid && (url.includes('GetCascadeTrajectory') || url.includes('GetCascadeTrajectoryGeneratorMetadata'))) {
-                  if (inspectTrajectoryPayload(reqCid, json)) renderAllButtons();
                 }
               }).catch(() => {});
             }).catch(() => {});
@@ -622,15 +620,15 @@ const std::string& HookScript() {
           .agy-composer-footer [data-testid="permissions-selector-trigger"] { display: none !important; }
           .sh-tools { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
           .sh-sb-btn {
-            display: inline-flex; align-items: center; gap: 5px; height: 26px;
-            padding: 0 8px; border: 0; border-radius: 6px; background: transparent;
+            display: inline-flex; align-items: center; gap: 4px; height: 24px;
+            padding: 0 7px; border: 0; border-radius: 9999px; background: transparent;
             color: var(--color-muted-foreground, var(--color-secondary-foreground, currentColor));
             font-family: inherit; font-size: 12px; font-weight: 500;
             line-height: 1; white-space: nowrap; cursor: pointer; user-select: none;
             transition: background-color 120ms ease, color 120ms ease;
           }
           .sh-sb-btn:hover, .sh-sb-btn[aria-expanded="true"] {
-            background: var(--color-accent, rgba(128, 128, 128, 0.14));
+            background: var(--color-accent, rgba(255, 255, 255, 0.06));
             color: var(--color-foreground, currentColor);
           }
           .sh-sb-btn.is-unrestricted {
@@ -638,56 +636,69 @@ const std::string& HookScript() {
           }
           .sh-ctx-btn {
             display: inline-flex; align-items: center; justify-content: center;
-            width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px;
+            width: 24px; height: 24px; padding: 0; border: 0; border-radius: 9999px;
             background: transparent; color: var(--color-muted-foreground, currentColor);
             cursor: pointer; user-select: none;
             transition: background-color 120ms ease, color 120ms ease;
           }
           .sh-ctx-btn:hover, .sh-ctx-btn[aria-expanded="true"] {
-            background: var(--color-accent, rgba(128, 128, 128, 0.14));
+            background: var(--color-accent, rgba(255, 255, 255, 0.06));
             color: var(--color-foreground, currentColor);
           }
           .sh-popover {
-            position: fixed; z-index: 1000001; min-width: 236px; max-width: 312px;
-            padding: 5px; border-radius: 10px;
-            border: 1px solid var(--color-border, rgba(255, 255, 255, 0.1));
+            position: fixed; z-index: 1000001; min-width: 224px; max-width: 300px;
+            padding: 4px; border-radius: 10px;
+            border: 1px solid var(--color-border, rgba(255, 255, 255, 0.08));
             background: var(--color-popover, #181a1f);
-            color: var(--color-popover-foreground, rgba(244, 244, 245, 0.94));
-            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+            color: var(--color-popover-foreground, rgba(244, 244, 245, 0.92));
+            box-shadow: 0 8px 28px rgba(0, 0, 0, 0.42);
             font-family: inherit;
             font-size: 12px;
           }
           .sh-popover.is-light {
             background: var(--color-popover, #ffffff);
             color: var(--color-popover-foreground, #18181b);
-            border-color: var(--color-border, rgba(0, 0, 0, 0.1));
-            box-shadow: 0 10px 28px rgba(0, 0, 0, 0.14);
+            border-color: var(--color-border, rgba(0, 0, 0, 0.09));
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
           }
           .sh-pop-head {
             display: flex; align-items: center; justify-content: space-between;
-            gap: 8px; padding: 5px 8px 7px; font-size: 11.5px;
-            color: var(--color-muted-foreground, rgba(161, 161, 170, 0.9));
-            border-bottom: 1px solid var(--color-border, rgba(255, 255, 255, 0.08));
-            margin-bottom: 4px;
+            gap: 8px; padding: 5px 8px 6px; font-size: 11px; font-weight: 500;
+            color: var(--color-muted-foreground, rgba(161, 161, 170, 0.78));
+            border-bottom: 1px solid var(--color-border, rgba(255, 255, 255, 0.06));
+            margin-bottom: 3px;
           }
           .sh-popover.is-light .sh-pop-head {
             color: var(--color-muted-foreground, #71717a);
-            border-bottom-color: var(--color-border, rgba(0, 0, 0, 0.08));
+            border-bottom-color: var(--color-border, rgba(0, 0, 0, 0.07));
           }
           .sh-opt {
-            display: flex; align-items: center; justify-content: space-between; gap: 10px;
-            width: 100%; padding: 6px 8px; border: 0; border-radius: 6px;
+            display: flex; align-items: center; justify-content: space-between; gap: 12px;
+            width: 100%; padding: 5.5px 8px; border: 0; border-radius: 6px; margin-bottom: 1px;
             background: transparent; color: inherit; font-family: inherit;
-            text-align: left; cursor: pointer;
+            text-align: left; cursor: pointer; transition: background-color 100ms ease;
           }
-          .sh-opt:hover { background: var(--color-accent, rgba(128, 128, 128, 0.14)); }
-          .sh-opt.is-active { background: var(--color-accent, rgba(128, 128, 128, 0.16)); }
+          .sh-opt:last-child { margin-bottom: 0; }
+          .sh-opt:hover { background: var(--color-accent, rgba(255, 255, 255, 0.05)); }
+          .sh-opt.is-active { background: var(--color-accent, rgba(255, 255, 255, 0.07)); }
+          .sh-popover.is-light .sh-opt:hover { background: var(--color-accent, rgba(0, 0, 0, 0.04)); }
+          .sh-popover.is-light .sh-opt.is-active { background: var(--color-accent, rgba(0, 0, 0, 0.06)); }
           .sh-opt-main { display: grid; gap: 1px; min-width: 0; }
-          .sh-opt-main strong { font-size: 12px; font-weight: 550; }
+          .sh-opt-main strong {
+            font-size: 12px; font-weight: 500; line-height: 1.35;
+            color: var(--color-popover-foreground, rgba(244, 244, 245, 0.88));
+          }
+          .sh-opt.is-active .sh-opt-main strong {
+            font-weight: 580; color: var(--color-foreground, #ffffff);
+          }
+          .sh-popover.is-light .sh-opt-main strong { color: var(--color-popover-foreground, #27272a); }
+          .sh-popover.is-light .sh-opt.is-active .sh-opt-main strong { color: var(--color-foreground, #09090b); }
           .sh-opt-main small {
-            font-size: 11px; color: var(--color-muted-foreground, rgba(161, 161, 170, 0.85));
+            font-size: 11px; line-height: 1.3;
+            color: var(--color-muted-foreground, rgba(161, 161, 170, 0.72));
             white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
           }
+          .sh-check { flex-shrink: 0; color: var(--color-foreground, currentColor); opacity: .88; }
           .sh-ctx-summary { padding: 6px 8px 8px; display: grid; gap: 8px; }
           .sh-ctx-kv { display: grid; gap: 4px; }
           .sh-ctx-kv-row {
@@ -785,7 +796,7 @@ const std::string& HookScript() {
 
         const head = document.createElement('div');
         head.className = 'sh-pop-head';
-        head.innerHTML = '<span>运行权限</span><span>SnowHalo</span>';
+        head.innerHTML = '<span>运行权限</span>';
         pop.appendChild(head);
 
         for (const lvl of LEVELS) {
@@ -793,7 +804,7 @@ const std::string& HookScript() {
           const btn = document.createElement('button');
           btn.type = 'button';
           btn.className = 'sh-opt' + (active ? ' is-active' : '');
-          btn.innerHTML = `<span class="sh-opt-main"><strong>${lvl.label}</strong><small>${lvl.desc}</small></span>${active ? '<span style="color:var(--color-primary,#60a5fa);font-weight:600;">✓</span>' : ''}`;
+          btn.innerHTML = `<span class="sh-opt-main"><strong>${lvl.label}</strong><small>${lvl.desc}</small></span>${active ? '<svg class="sh-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>' : ''}`;
           btn.onclick = (ev) => {
             ev.stopPropagation();
             shState.effectiveLevel = lvl.id;
@@ -827,11 +838,13 @@ const std::string& HookScript() {
         const body = document.createElement('div');
         body.className = 'sh-ctx-summary';
 
-        const titleEl = document.createElement('div');
-        titleEl.style.cssText = 'font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
-        titleEl.textContent = info.model ? `${info.title} · ${info.model}` : info.title;
-        titleEl.title = titleEl.textContent;
-        body.appendChild(titleEl);
+        if (info.model) {
+          const modelEl = document.createElement('div');
+          modelEl.style.cssText = 'font-weight:550;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
+          modelEl.textContent = info.model;
+          modelEl.title = info.model;
+          body.appendChild(modelEl);
+        }
 
         const kv = document.createElement('div');
         kv.className = 'sh-ctx-kv';
