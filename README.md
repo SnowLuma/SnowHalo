@@ -2,7 +2,7 @@
 
 # SnowHalo
 
-**面向 Antigravity 的 Windows 增强工具**
+**面向 Antigravity 的 Windows 增强与账号管理工具**
 <img width="960" height="619" alt="SnowHalo" src="assets/preview.png" />
 
 </div>
