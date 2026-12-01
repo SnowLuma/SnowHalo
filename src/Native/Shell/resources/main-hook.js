@@ -12,12 +12,9 @@
     const dataDir = process.env.SNOWHALO_DATA_DIR || path.join(process.env.LOCALAPPDATA || '', 'SnowHalo');
     const proxyConfigPath = process.env.SNOWHALO_CONFIG_PATH || path.join(dataDir, 'proxy-config.json');
     const geminiConfigPath = path.join(os.homedir(), '.gemini', 'config', 'config.json');
-    const contextCachePath = path.join(dataDir, 'context-cache.json');
     const assetsDir = globalThis.__snowhaloAssetsDir || path.join(__dirname || process.cwd(), 'resources', 'shell');
 
     let cachedBundle = '';
-    let cacheFlushTimer = null;
-    let memoryCache = null;
 
     const readJsonSafe = (p) => {
       if (!p) return {};
@@ -121,44 +118,12 @@
       }
     };
 
-    const flushContextCacheAsync = async () => {
-      if (!memoryCache) return;
-      try {
-        await fs.promises.mkdir(path.dirname(contextCachePath), { recursive: true });
-        const entries = Object.entries(memoryCache)
-          .sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0))
-          .slice(0, 30);
-        memoryCache = Object.fromEntries(entries);
-        const tmp = `${contextCachePath}.tmp.${process.pid}`;
-        await fs.promises.writeFile(tmp, JSON.stringify(memoryCache, null, 2), 'utf8');
-        await fs.promises.rename(tmp, contextCachePath);
-      } catch (_) {}
-    };
-
-    const saveContextCache = (msg) => {
-      if (!msg?.cascadeId) return;
-      memoryCache ??= readJsonSafe(contextCachePath);
-      memoryCache[msg.cascadeId] = {
-        used: Number(msg.used || 0),
-        max: Number(msg.max || 0),
-        model: typeof msg.model === 'string' ? msg.model : '',
-        title: typeof msg.title === 'string' ? msg.title : '',
-        updatedAt: Date.now()
-      };
-      if (cacheFlushTimer) return;
-      cacheFlushTimer = setTimeout(() => {
-        cacheFlushTimer = null;
-        void flushContextCacheAsync();
-      }, 1500);
-    };
-
     const handleCommand = (wc, cmd) => {
       switch (cmd?.action) {
         case 'sync': pushState(wc); break;
         case 'set-sandbox': applySandboxPreset(cmd); break;
         case 'reveal':
         case 'open-explorer': revealPath(cmd.path); break;
-        case 'context-usage': saveContextCache(cmd); break;
       }
     };
 

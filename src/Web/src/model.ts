@@ -130,22 +130,9 @@ export interface CodeSandboxSettings {
   isFullyUnrestricted: boolean;
 }
 
-export interface ConversationContextInfo {
-  id: string;
-  pbBytes: number;
-  contextPercent: number;
-  artifactCount: number;
-  brainPath: string;
-  updatedAt: string;
-  tokensUsed?: number | null;
-  maxContextTokens?: number | null;
-  modelName?: string | null;
-}
-
 export interface SandboxStatus {
   codeSandbox: CodeSandboxSettings;
   geminiConfigPath: string;
-  recentContexts: ConversationContextInfo[];
 }
 
 export interface UpdateRelease {

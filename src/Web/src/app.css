@@ -205,24 +205,6 @@
 }
 .proc-node-right { display: flex; align-items: center; gap: 14px; flex: none; }
 
-/* Circular SVG context gauge */
-.ctx-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 10px 2px;
-  border-bottom: 1px solid var(--line);
-}
-.ctx-row:last-child { border-bottom: 0; }
-.ctx-main { display: flex; align-items: center; gap: 14px; min-width: 0; flex: 1; }
-.ctx-ring { width: 32px; height: 32px; flex: none; transform: rotate(-90deg); }
-.ctx-ring-track { fill: none; stroke: var(--line); stroke-width: 3; }
-.ctx-ring-fill { fill: none; stroke: var(--accent-solid); stroke-width: 3; stroke-linecap: round; transition: stroke-dashoffset 280ms ease; }
-.ctx-info { display: grid; gap: 2px; min-width: 0; flex: 1; }
-.ctx-title { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--text); }
-.ctx-meta { display: flex; align-items: center; gap: 12px; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
-
 /* Overview hero summary panel (paired callout + key-value config table) */
 .overview-panel {
   display: grid;

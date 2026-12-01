@@ -10,19 +10,6 @@ function avgOf(values: number[], fallback: number) {
   return values.length ? Math.round(values.reduce((s, v) => s + v, 0) / values.length) : fallback;
 }
 
-function buildSmoothPath(pts: Array<{ x: number; y: number }>) {
-  if (pts.length === 0) return '';
-  if (pts.length === 1) return `M ${pts[0].x.toFixed(1)},${pts[0].y.toFixed(1)}`;
-  let d = `M ${pts[0].x.toFixed(1)},${pts[0].y.toFixed(1)}`;
-  for (let i = 0; i < pts.length - 1; i++) {
-    const p0 = pts[i];
-    const p1 = pts[i + 1];
-    const cx = ((p0.x + p1.x) / 2).toFixed(1);
-    d += ` C ${cx},${p0.y.toFixed(1)} ${cx},${p1.y.toFixed(1)} ${p1.x.toFixed(1)},${p1.y.toFixed(1)}`;
-  }
-  return d;
-}
-
 export function OverviewMetrics({ state, diag, onNavigateTab }: Props) {
   const { proxyConfig, liveAccount, accounts, sandbox, running } = state;
   const activeAccount = accounts.find((a) => a.isCurrent);
@@ -77,17 +64,12 @@ export function OverviewMetrics({ state, diag, onNavigateTab }: Props) {
   const outerSandboxOffset = cShieldOuter * (1 - Math.min(100, sandboxOpenPct) / 100);
   const innerProcOffset = cShieldInner * (1 - injectedPct / 100);
 
-  // Smooth Context Curve
-  const ctxSamples = sandbox.recentContexts.slice(0, 10);
-  const maxCtx = Math.max(1, ...ctxSamples.map((c) => c.contextPercent));
-  const ctxPoints = (ctxSamples.length > 0 ? ctxSamples : [{ id: '0', contextPercent: 0 }, { id: '1', contextPercent: 0 }])
-    .map((item, idx, arr) => {
-      const x = arr.length === 1 ? 160 : 18 + (idx / (arr.length - 1)) * 284;
-      const y = 108 - (ctxSamples.length > 0 ? (item.contextPercent / maxCtx) * 82 : 0);
-      return { x, y, id: item.id };
-    });
-  const splinePath = buildSmoothPath(ctxPoints);
-  const areaPath = `${splinePath} L ${ctxPoints[ctxPoints.length - 1].x.toFixed(1)},114 L ${ctxPoints[0].x.toFixed(1)},114 Z`;
+  const extItems = [
+    { label: '右键打开', on: proxyConfig.extensions?.markdown_context_menu !== false },
+    { label: '上下文追踪', on: proxyConfig.extensions?.context_display !== false },
+    { label: '隐藏语音', on: proxyConfig.extensions?.hide_voice_buttons !== false }
+  ];
+  const extEnabledCount = extItems.filter((x) => x.on).length;
 
   // Topology colors
   const proxyActive = proxyConfig.proxy.enabled;
@@ -252,37 +234,32 @@ export function OverviewMetrics({ state, diag, onNavigateTab }: Props) {
         </svg>
       </button>
 
-      {/* 4. Context Smooth Spline */}
+      {/* 4. Builtin Extensions Status */}
       <button type="button" className="visual-block" onClick={() => onNavigateTab('extensions')}>
         <div className="visual-head">
-          <span>上下文负载</span>
-          <strong className="mono">{sandbox.recentContexts.length} 会话</strong>
+          <span>内置扩展</span>
+          <strong className="mono">{extEnabledCount}/{extItems.length} 启用</strong>
         </div>
         <svg className="visual-svg" viewBox="0 0 320 132" aria-hidden="true">
-          <defs>
-            <linearGradient id="shCtxArea" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#287a84" stopOpacity="0.28" />
-              <stop offset="100%" stopColor="#287a84" stopOpacity="0.01" />
-            </linearGradient>
-          </defs>
-          {[32, 72, 114].map((y) => (
-            <line key={y} x1="16" y1={y} x2="304" y2={y} stroke="#334c6018" strokeWidth="1" strokeDasharray={y === 114 ? undefined : '3 4'} />
-          ))}
-          {ctxSamples.length > 0 && <path d={areaPath} fill="url(#shCtxArea)" />}
-          <path d={splinePath} fill="none" stroke={ctxSamples.length > 0 ? '#236a72' : '#334c6030'} strokeWidth="2.4" strokeLinecap="round" />
-          {ctxPoints.map((pt, idx) => (
-            <g key={pt.id + idx}>
-              {idx === 0 && ctxSamples.length > 0 && <circle cx={pt.x} cy={pt.y} r="7.5" fill="#23595e22" />}
-              <circle
-                cx={pt.x}
-                cy={pt.y}
-                r={idx === 0 && ctxSamples.length > 0 ? 4 : 3}
-                fill={idx === 0 && ctxSamples.length > 0 ? '#1d5d64' : '#ffffff'}
-                stroke="#236a72"
-                strokeWidth="2"
-              />
-            </g>
-          ))}
+          {extItems.map((item, idx) => {
+            const y = 26 + idx * 34;
+            return (
+              <g key={item.label}>
+                <text x="18" y={y + 4} className="svg-cap">{item.label}</text>
+                <rect x="96" y={y - 8} width="188" height="16" rx="8" fill="#334c6014" />
+                <rect
+                  x="96"
+                  y={y - 8}
+                  width={item.on ? 188 : 42}
+                  height="16"
+                  rx="8"
+                  fill={item.on ? '#23595e' : '#94a7b240'}
+                />
+                <circle cx={item.on ? 276 : 104} cy={y} r="5.5" fill="#ffffff" />
+                <text x="304" y={y + 4} textAnchor="end" className="svg-val">{item.on ? '开' : '关'}</text>
+              </g>
+            );
+          })}
         </svg>
       </button>
 

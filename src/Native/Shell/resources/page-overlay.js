@@ -94,7 +94,6 @@
   const modelMaxByName = new Map();
   const usageByCascade = new Map();
   const metaStateByCascade = new Map();
-  const cachedSentKey = new Map();
   let summaryByCascade = {};
   let openPopover = null;
   let syncTimer = 0;
@@ -225,12 +224,6 @@
     if (max > 0) activeModelMax = max;
 
     usageByCascade.set(cid, { cid, summary, model, used, max, groups: parsed.groups });
-
-    const key = `${used}|${max}|${model}`;
-    if (cachedSentKey.get(cid) !== key && (used > 0 || max > 0)) {
-      cachedSentKey.set(cid, key);
-      sendCmd({ action: 'context-usage', cascadeId: cid, used, max, model, title: summary });
-    }
   };
 
   const inspectTrajectoryPayload = (cid, payload) => {

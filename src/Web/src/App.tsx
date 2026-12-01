@@ -16,7 +16,6 @@ import type {
   AccountSummary,
   Appearance,
   CodeSandboxSettings,
-  ConversationContextInfo,
   GoogleAvailabilityResult,
   Preferences,
   ProxyProbeResult,
@@ -270,13 +269,6 @@ export function App() {
     });
   }
 
-  const refreshContexts = async () => {
-    await run('refresh-contexts', async () => {
-      const recentContexts = await send<ConversationContextInfo[]>('refresh-contexts');
-      setState((prev) => prev && { ...prev, sandbox: { ...prev.sandbox, recentContexts } });
-    });
-  };
-
   const probeProxy = async () => {
     if (!state) return;
     await run('probe-proxy', async () => {
@@ -497,10 +489,8 @@ export function App() {
                 <section key="extensions" role="tabpanel" className="tab-panel">
                   <ExtensionsPage
                     proxyConfig={state.proxyConfig}
-                    contexts={state.sandbox.recentContexts}
                     busy={busy}
                     onSaveProxyConfig={saveProxyConfig}
-                    onRefreshContexts={refreshContexts}
                   />
                 </section>
               )}

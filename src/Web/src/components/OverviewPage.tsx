@@ -34,7 +34,7 @@ export function OverviewPage({
   onProbeGoogle,
   onNavigateTab
 }: Props) {
-  const { running, proxyConfig, sandbox, liveAccount, accounts, client, preferences } = state;
+  const { running, proxyConfig, sandbox, accounts, client, preferences } = state;
   const cs = sandbox.codeSandbox;
   const effectiveLevel =
     proxyConfig.unrestricted_sandbox && !cs.enableTerminalSandbox && cs.permissionPreset === 'AGENT_PERMISSION_PRESET_TURBO'
@@ -42,7 +42,6 @@ export function OverviewPage({
       : cs.permissionPreset;
 
   const clientPath = preferences.antigravityExecutable ?? client.executable;
-  const currentAcc = accounts.find((a) => a.isCurrent);
 
   return (
     <div className="page-wrap">
@@ -96,9 +95,7 @@ export function OverviewPage({
             <dt>账号</dt>
             <dd>
               <button type="button" className="profile-field-link mono" onClick={() => onNavigateTab('accounts')}>
-                {liveAccount.email ?? '未登录'}
-                {currentAcc?.quota ? ` · ${currentAcc.quota.tier}` : ''}
-                {` · ${accounts.length} 个账号`}
+                {`${accounts.length} 个账号`}
               </button>
             </dd>
           </div>
@@ -117,7 +114,11 @@ export function OverviewPage({
             <dt>扩展</dt>
             <dd>
               <button type="button" className="profile-field-link" onClick={() => onNavigateTab('extensions')}>
-                {sandbox.recentContexts.length} 会话
+                {[
+                  proxyConfig.extensions?.markdown_context_menu !== false,
+                  proxyConfig.extensions?.context_display !== false,
+                  proxyConfig.extensions?.hide_voice_buttons !== false
+                ].filter(Boolean).length} 项已启用
               </button>
             </dd>
           </div>

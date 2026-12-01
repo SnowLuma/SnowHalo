@@ -54,8 +54,6 @@ internal sealed class ManagerActions(
             case "cancel-oauth-login":
                 _oauthCts?.Cancel();
                 return true;
-            case "refresh-contexts":
-                return SandboxManager.ListRecentContexts();
             case "launch-antigravity":
                 proxyStore.SaveLaunchConfig(Preferences.AntigravityExecutable);
                 return await runtime.StartAsync(proxyStore.ProxyConfigPath);

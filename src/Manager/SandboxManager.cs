@@ -13,21 +13,9 @@ internal sealed record CodeSandboxSettings(
     List<string> DenyGrants,
     bool IsFullyUnrestricted);
 
-internal sealed record ConversationContextInfo(
-    string Id,
-    long PbBytes,
-    double ContextPercent,
-    int ArtifactCount,
-    string BrainPath,
-    DateTimeOffset UpdatedAt,
-    long? TokensUsed = null,
-    long? MaxContextTokens = null,
-    string? ModelName = null);
-
 internal sealed record SandboxStatus(
     CodeSandboxSettings CodeSandbox,
-    string GeminiConfigPath,
-    List<ConversationContextInfo> RecentContexts);
+    string GeminiConfigPath);
 
 internal sealed class SandboxManager
 {
@@ -38,86 +26,7 @@ internal sealed class SandboxManager
 
     public string GeminiConfigPath => Path.Combine(GeminiDir, "config", "config.json");
 
-    public SandboxStatus GetStatus() => new(ReadCodeSandboxSettings(), GeminiConfigPath, ListRecentContexts());
-
-    public static List<ConversationContextInfo> ListRecentContexts(int limit = 15)
-    {
-        var baseDir = Path.Combine(GeminiDir, "antigravity");
-        var convDir = Path.Combine(baseDir, "conversations");
-        var brainDir = Path.Combine(baseDir, "brain");
-        if (!Directory.Exists(convDir)) return [];
-
-        var dirInfo = new DirectoryInfo(convDir);
-        var entries = dirInfo.EnumerateFiles("*.db")
-            .Concat(dirInfo.EnumerateFiles("*.pb"))
-            .GroupBy(f => Path.GetFileNameWithoutExtension(f.Name), StringComparer.OrdinalIgnoreCase)
-            .Select(g =>
-            {
-                var primary = g.OrderByDescending(f => f.LastWriteTimeUtc).First();
-                var wal = new FileInfo(primary.FullName + "-wal");
-                long totalBytes = primary.Length + (wal.Exists ? wal.Length : 0);
-                var updated = wal.Exists && wal.LastWriteTimeUtc > primary.LastWriteTimeUtc
-                    ? wal.LastWriteTimeUtc : primary.LastWriteTimeUtc;
-                return (Id: g.Key, File: primary, TotalBytes: totalBytes, UpdatedUtc: updated);
-            })
-            .OrderByDescending(x => x.UpdatedUtc)
-            .Take(limit)
-            .ToList();
-
-        if (entries.Count == 0) return [];
-        double scaleMax = Math.Max(entries.Max(x => x.TotalBytes), 20L * 1024 * 1024);
-        var cache = ReadContextCache();
-
-        var result = new List<ConversationContextInfo>(entries.Count);
-        foreach (var item in entries)
-        {
-            var brainPath = Path.Combine(brainDir, item.Id);
-            int artifacts = Directory.Exists(brainPath)
-                ? Directory.EnumerateFiles(brainPath, "*", SearchOption.TopDirectoryOnly).Count()
-                : 0;
-            cache.TryGetValue(item.Id, out var cached);
-            double pct = cached is { Max: > 0 }
-                ? Math.Clamp(Math.Round((double)cached.Used / cached.Max * 100.0, 1), 0, 100)
-                : Math.Clamp(Math.Round(item.TotalBytes / scaleMax * 100.0, 1), 1, 100);
-            result.Add(new ConversationContextInfo(
-                item.Id,
-                item.TotalBytes,
-                pct,
-                artifacts,
-                Directory.Exists(brainPath) ? brainPath : item.File.FullName,
-                new DateTimeOffset(item.UpdatedUtc, TimeSpan.Zero),
-                cached?.Used,
-                cached?.Max > 0 ? cached.Max : null,
-                cached?.Model));
-        }
-        return result;
-    }
-
-    private sealed record CachedContextEntry(long Used, long Max, string? Model);
-
-    private static Dictionary<string, CachedContextEntry> ReadContextCache()
-    {
-        var map = new Dictionary<string, CachedContextEntry>(StringComparer.OrdinalIgnoreCase);
-        var cachePath = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "SnowHalo", "context-cache.json");
-        if (!File.Exists(cachePath)) return map;
-        try
-        {
-            using var doc = JsonDocument.Parse(LocalFiles.ReadText(cachePath));
-            if (doc.RootElement.ValueKind != JsonValueKind.Object) return map;
-            foreach (var prop in doc.RootElement.EnumerateObject())
-            {
-                if (prop.Value.ValueKind != JsonValueKind.Object) continue;
-                long used = prop.Value.TryGetProperty("used", out var u) && u.TryGetInt64(out var uv) ? uv : 0;
-                long max = prop.Value.TryGetProperty("max", out var m) && m.TryGetInt64(out var mv) ? mv : 0;
-                string? model = LocalFiles.ReadJsonString(prop.Value, "model");
-                if (max > 0 || used > 0) map[prop.Name] = new CachedContextEntry(used, max, model);
-            }
-        }
-        catch { }
-        return map;
-    }
+    public SandboxStatus GetStatus() => new(ReadCodeSandboxSettings(), GeminiConfigPath);
 
     public CodeSandboxSettings ReadCodeSandboxSettings()
     {
