@@ -208,16 +208,16 @@ std::string BuildScript(const ProxyConfig& cfg) {
 
           pop.innerHTML =
             '<div style="display:flex;justify-content:space-between;align-items:center;">' +
-              '<strong style="font-size:12.5px;color:#fff;">SnowHalo 运行状态</strong>' +
-              '<span style="font-size:11px;color:' + dotColor + ';">' + (cfg.proxyEnabled ? '代理已注入' : '直连') + '</span>' +
+              '<strong style="font-size:12.5px;color:#fff;">SnowHalo</strong>' +
+              '<span style="font-size:11px;color:' + dotColor + ';">' + (cfg.proxyEnabled ? '代理中' : '直连') + '</span>' +
             '</div>' +
             '<div style="font-size:11.5px;color:#b8c7d1;display:grid;gap:4px;">' +
-              '<div>网络通道：<span style="color:#fff;">' + cfg.proxyLabel.replace(/</g, '&lt;') + '</span></div>' +
-              '<div>当前账号：<span style="color:#fff;">' + acct.replace(/</g, '&lt;') + '</span></div>' +
-              '<div>沙盒模式：<span style="color:#fff;">' + (cfg.unrestrictedSandbox ? '无限制沙盒 (--no-sandbox)' : '默认沙盒') + '</span></div>' +
+              '<div>代理：<span style="color:#fff;">' + cfg.proxyLabel.replace(/</g, '&lt;') + '</span></div>' +
+              '<div>账号：<span style="color:#fff;">' + acct.replace(/</g, '&lt;') + '</span></div>' +
+              '<div>沙盒：<span style="color:#fff;">' + (cfg.unrestrictedSandbox ? '无限制' : '默认') + '</span></div>' +
             '</div>' +
             '<div style="display:flex;gap:8px;padding-top:4px;">' +
-              '<button type="button" id="snowhalo-open-mgr" style="flex:1;height:26px;border:0;border-radius:6px;background:#2b7a84;color:#fff;font-size:11.5px;cursor:pointer;">打开 SnowHalo</button>' +
+              '<button type="button" id="snowhalo-open-mgr" style="flex:1;height:26px;border:0;border-radius:6px;background:#2b7a84;color:#fff;font-size:11.5px;cursor:pointer;">打开面板</button>' +
               '<button type="button" id="snowhalo-hide-pop" style="height:26px;padding:0 10px;border:1px solid rgba(148,163,184,0.28);border-radius:6px;background:transparent;color:#cbd5e1;font-size:11.5px;cursor:pointer;">收起</button>' +
             '</div>';
 

@@ -1,0 +1,18 @@
+.line-input {
+  display: block;
+  width: 100%;
+  min-height: 33px;
+  padding: 6px 2px;
+  border: 0;
+  border-bottom: 1px solid var(--edge);
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+.line-input:focus {
+  outline: none;
+  border-bottom-color: var(--accent-solid);
+  box-shadow: inset 0 -1px 0 var(--accent-solid);
+}
+.line-input.is-mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }

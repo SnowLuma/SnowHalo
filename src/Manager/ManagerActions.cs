@@ -105,6 +105,15 @@ internal sealed class ManagerActions(
                 return new { quota, accounts = accountManager.ListAccounts() };
 
             // Sandbox & Shortcuts
+            case "save-code-sandbox":
+                var csReq = Read<CodeSandboxSettings>(request);
+                sandboxManager.SaveCodeSandboxSettings(csReq);
+                return sandboxManager.GetStatus(proxyStore.Read());
+            case "apply-unrestricted-sandbox":
+                var enableUnrestricted = request.TryGetProperty("enabled", out var eu) && eu.ValueKind == JsonValueKind.True;
+                sandboxManager.ApplyUnrestrictedPreset(enableUnrestricted);
+                var updatedProxy = proxyStore.Save(proxyStore.Read() with { UnrestrictedSandbox = enableUnrestricted });
+                return new { config = updatedProxy, sandbox = sandboxManager.GetStatus(updatedProxy) };
             case "create-desktop-shortcut":
                 sandboxManager.CreateOrUpdateDesktopShortcut(Preferences.AntigravityExecutable);
                 return sandboxManager.GetStatus(proxyStore.Read());

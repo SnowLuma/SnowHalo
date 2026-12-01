@@ -6,8 +6,10 @@ import { PreferencesPage } from './components/PreferencesPage';
 import { ProxyPage } from './components/ProxyPage';
 import { SandboxOverlayPage } from './components/SandboxOverlayPage';
 import { TitleBar } from './components/TitleBar';
+import { ActionButton } from './components/common/ActionButton';
 import type {
   Appearance,
+  CodeSandboxSettings,
   GoogleAvailabilityResult,
   Preferences,
   ProxyProbeResult,
@@ -134,7 +136,23 @@ export function App() {
     await run('save-proxy-config', async () => {
       const res = await send<{ config: SnowHaloProxyConfig; sandbox: SandboxStatus }>('save-proxy-config', { payload: next });
       setState((prev) => prev && { ...prev, proxyConfig: res.config, sandbox: res.sandbox });
-      setToast({ message: '配置已保存并热同步至运行中进程。' });
+      setToast({ message: '已保存' });
+    });
+  }
+
+  async function saveCodeSandbox(next: CodeSandboxSettings) {
+    await run('save-code-sandbox', async () => {
+      const sb = await send<SandboxStatus>('save-code-sandbox', { payload: next });
+      setState((prev) => prev && { ...prev, sandbox: sb });
+      setToast({ message: '已保存沙盒配置' });
+    });
+  }
+
+  async function applyUnrestrictedPreset(enabled: boolean) {
+    await run('apply-unrestricted-sandbox', async () => {
+      const res = await send<{ config: SnowHaloProxyConfig; sandbox: SandboxStatus }>('apply-unrestricted-sandbox', { enabled });
+      setState((prev) => prev && { ...prev, proxyConfig: res.config, sandbox: res.sandbox });
+      setToast({ message: enabled ? '已开启无限制代码沙盒' : '已恢复默认沙盒' });
     });
   }
 
@@ -184,7 +202,7 @@ export function App() {
       {!settingsOpen && notice && (
         <div className="notice" role="alert">
           <span>{notice}</span>
-          <button className="button small" onClick={() => void run('refresh', refresh)}>重新检查</button>
+          <ActionButton size="small" onClick={() => void run('refresh', refresh)}>重新检查</ActionButton>
         </div>
       )}
 
@@ -192,7 +210,7 @@ export function App() {
         {!state && !loadError && (
           <section className="loading" role="status">
             <span className="spinner" />
-            正在初始化 SnowHalo…
+            正在读取…
           </section>
         )}
 
@@ -202,17 +220,12 @@ export function App() {
               {(
                 [
                   ['overview', '概览'],
-                  ['accounts', '账号管理'],
-                  ['proxy', '代理与诊断'],
-                  ['sandbox', '沙盒与界面']
+                  ['accounts', '账号'],
+                  ['proxy', '代理'],
+                  ['sandbox', '沙盒与浮窗']
                 ] as const
               ).map(([id, title]) => (
-                <button
-                  key={id}
-                  role="tab"
-                  aria-selected={tab === id}
-                  onClick={() => setTab(id)}
-                >
+                <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)}>
                   {title}
                 </button>
               ))}
@@ -253,9 +266,7 @@ export function App() {
                   onToggleProxy={(enabled) =>
                     void saveProxyConfig({ ...state.proxyConfig, proxy: { ...state.proxyConfig.proxy, enabled } })
                   }
-                  onToggleSandbox={(enabled) =>
-                    void saveProxyConfig({ ...state.proxyConfig, unrestricted_sandbox: enabled })
-                  }
+                  onToggleUnrestrictedSandbox={(enabled) => void applyUnrestrictedPreset(enabled)}
                   onToggleOverlay={(enabled) =>
                     void saveProxyConfig({ ...state.proxyConfig, overlay: { ...state.proxyConfig.overlay, enabled } })
                   }
@@ -359,7 +370,9 @@ export function App() {
                 <SandboxOverlayPage
                   state={state}
                   busy={busy}
-                  onSaveConfig={saveProxyConfig}
+                  onSaveProxyConfig={saveProxyConfig}
+                  onSaveCodeSandbox={saveCodeSandbox}
+                  onApplyUnrestrictedPreset={applyUnrestrictedPreset}
                   onCreateShortcut={async () => {
                     await run('create-desktop-shortcut', async () => {
                       const sb = await send<SandboxStatus>('create-desktop-shortcut');
@@ -421,8 +434,8 @@ export function App() {
               <h2>开机自启动</h2>
               <p>是否在登录 Windows 时自动启动 SnowHalo？</p>
               <div className="modal-actions">
-                <button className="button" disabled={!!busy} onClick={() => void changeAutoStart(false, true)}>暂不</button>
-                <button className="button primary" disabled={!!busy} onClick={() => void changeAutoStart(true, true)}>开启</button>
+                <ActionButton disabled={!!busy} onClick={() => void changeAutoStart(false, true)}>暂不</ActionButton>
+                <ActionButton variant="solid" disabled={!!busy} onClick={() => void changeAutoStart(true, true)}>开启</ActionButton>
               </div>
             </div>
           </div>

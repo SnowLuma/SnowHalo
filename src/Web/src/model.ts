@@ -105,9 +105,35 @@ export interface LiveAccount {
   installationId: string | null;
 }
 
+export interface CodeSandboxSettings {
+  enableTerminalSandbox: boolean;
+  permissionPreset:
+    | 'AGENT_PERMISSION_PRESET_TURBO'
+    | 'AGENT_PERMISSION_PRESET_AUTO'
+    | 'AGENT_PERMISSION_PRESET_DEFAULT'
+    | 'AGENT_PERMISSION_PRESET_REQUEST_REVIEW'
+    | 'AGENT_PERMISSION_PRESET_VETTED';
+  autoExecutionPolicy:
+    | 'CASCADE_COMMANDS_AUTO_EXECUTION_EAGER'
+    | 'CASCADE_COMMANDS_AUTO_EXECUTION_AUTO'
+    | 'CASCADE_COMMANDS_AUTO_EXECUTION_PROCEED_IN_SANDBOX'
+    | 'CASCADE_COMMANDS_AUTO_EXECUTION_OFF';
+  artifactReviewMode: 'ARTIFACT_REVIEW_MODE_TURBO' | 'ARTIFACT_REVIEW_MODE_AUTO' | 'ARTIFACT_REVIEW_MODE_ALWAYS';
+  browserJsExecutionPolicy:
+    | 'BROWSER_JS_EXECUTION_POLICY_TURBO'
+    | 'BROWSER_JS_EXECUTION_POLICY_MODEL_DECIDES'
+    | 'BROWSER_JS_EXECUTION_POLICY_ALWAYS_ASK'
+    | 'BROWSER_JS_EXECUTION_POLICY_DISABLED';
+  allowGrants: string[];
+  denyGrants: string[];
+  isFullyUnrestricted: boolean;
+}
+
 export interface SandboxStatus {
-  unrestrictedSandbox: boolean;
+  electronNoSandbox: boolean;
   childInjectionEnabled: boolean;
+  codeSandbox: CodeSandboxSettings;
+  geminiConfigPath: string;
   installationUuid: string | null;
   lastSelectedModel: string | null;
   productSkin: string | null;

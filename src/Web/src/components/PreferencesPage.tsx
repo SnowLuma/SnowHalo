@@ -43,15 +43,15 @@ export function PreferencesPage({
     <article className="preferences-page">
       <button className="back-link" disabled={!!busy} onClick={back}>
         <i aria-hidden="true" />
-        返回工作台
+        返回
       </button>
       <h1>设置</h1>
 
       <section className="preference-section">
-        <h2>客户端与启动</h2>
+        <h2>客户端</h2>
         <div className="preference-options">
           <div className="preference-row client-location">
-            <span>Antigravity 客户端路径</span>
+            <span>Antigravity 路径</span>
             <div className="client-actions">
               {preferences.antigravityExecutable && (
                 <button disabled={!!busy} onClick={() => changeClient('reset-antigravity-path')}>恢复自动检测</button>
@@ -60,11 +60,11 @@ export function PreferencesPage({
             </div>
             {clientPath && <p className="path" title={clientPath}>{clientPath}</p>}
             {(client.error || !clientPath) && (
-              <p className="preference-note">{client.error || '未自动检测到 Antigravity.exe。'}</p>
+              <p className="preference-note">{client.error || '未检测到 Antigravity.exe'}</p>
             )}
           </div>
           <label className="preference-row">
-            <span>开机自启动 SnowHalo</span>
+            <span>开机自启动</span>
             <input
               className="switch"
               type="checkbox"
@@ -75,19 +75,19 @@ export function PreferencesPage({
             />
           </label>
           <div className="preference-row">
-            <span>SnowHalo 数据与日志目录</span>
+            <span>数据目录</span>
             <div className="client-actions">
-              <button disabled={!!busy} onClick={openDataDir}>打开目录</button>
+              <button disabled={!!busy} onClick={openDataDir}>打开</button>
             </div>
           </div>
         </div>
       </section>
 
       <section className="preference-section">
-        <h2>外观材质</h2>
+        <h2>外观</h2>
         <div className="preference-options">
           <div className="preference-row">
-            <span>自定义背景图片</span>
+            <span>背景图片</span>
             <div className="client-actions">
               {customBackground && (
                 <button type="button" disabled={!!busy} onClick={() => changeBackground('reset-background')}>恢复默认</button>
@@ -96,7 +96,7 @@ export function PreferencesPage({
             </div>
           </div>
           <label className="preference-row">
-            <span>Acrylic 半透明背景</span>
+            <span>半透明背景</span>
             <input
               className="switch"
               type="checkbox"
@@ -113,7 +113,7 @@ export function PreferencesPage({
               commit={(value) => changeAppearance({ transparentBackground, backgroundTransparency: value })}
             />
           )}
-          {!available && <p className="preference-note">当前 Windows 设置不支持 Acrylic 透明效果。</p>}
+          {!available && <p className="preference-note">当前系统未开启透明效果</p>}
         </div>
       </section>
 
@@ -121,7 +121,7 @@ export function PreferencesPage({
         <h2>关于</h2>
         <div className="preference-options">
           <div className="preference-row">
-            <span>SnowHalo v{app.version} · C++20 启动器/注入引擎 + .NET 9 WebView2</span>
+            <span>SnowHalo v{app.version}</span>
           </div>
         </div>
       </section>
@@ -155,7 +155,7 @@ function TransparencySlider({ saved, disabled, commit }: {
 
   return (
     <label className="preference-row">
-      <span>背景透明度</span>
+      <span>透明度</span>
       <span className="range-control">
         <input
           ref={input}
