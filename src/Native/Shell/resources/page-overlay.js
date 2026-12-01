@@ -66,6 +66,21 @@
   ];
 
   const DEFAULT_MAX_CONTEXT = 512000;
+  const LS_PREFIX = '/exa.language_server_pb.LanguageServerService/';
+  const PARSE_METHODS = new Set([
+    'GetAllCascadeTrajectories',
+    'GetCascadeModelConfigData',
+    'GetUserStatus',
+    'GetCascadeTrajectoryGeneratorMetadata'
+  ]);
+  const BUMP_METHODS = new Set([
+    'SendUserCascadeMessage',
+    'HandleCascadeUserInteraction',
+    'GetCascadeTrajectorySteps',
+    'StartCascade',
+    'GetCascadeTrajectory'
+  ]);
+
   let shState = {
     effectiveLevel: 'SNOWHALO_UNRESTRICTED',
     markdownMenu: true,
@@ -77,45 +92,37 @@
   let activeModelMax = DEFAULT_MAX_CONTEXT;
   const modelMaxByName = new Map();
   const usageByCascade = new Map();
-  const metaStateByCascade = new Map(); // cid -> { totalMeta, mtime, inFlight }
+  const metaStateByCascade = new Map();
   const cachedSentKey = new Map();
   let summaryByCascade = {};
-  let openPopover = null; // { kind: 'sandbox' | 'ctx', anchor: Element, cascadeId: string }
+  let openPopover = null;
   let syncTimer = 0;
   let refreshTimer = 0;
   let pendingRefreshCid = '';
 
   const sendCmd = (obj) => {
-    try { console.debug('__SNOWHALO_CMD__:' + JSON.stringify(obj)); } catch (_) {}
+    try { console.debug('__SNOWHALO__:' + JSON.stringify(obj)); } catch (_) {}
   };
 
   const readCsrf = () => {
     if (csrfToken) return csrfToken;
-    try {
-      const cfgTok = window.__APP_CONFIG__ && window.__APP_CONFIG__.csrfToken;
-      if (cfgTok) { csrfToken = cfgTok; return csrfToken; }
-      const lsTok = window.localStorage && window.localStorage.getItem('agy_session_csrf_token');
-      if (lsTok) { csrfToken = lsTok; return csrfToken; }
-    } catch (_) {}
-    return '';
+    csrfToken = window.__APP_CONFIG__?.csrfToken
+      || (() => { try { return window.localStorage?.getItem('agy_session_csrf_token') || ''; } catch (_) { return ''; } })();
+    return csrfToken;
   };
 
   const readFiberCascadeId = (node) => {
-    try {
-      let curEl = node;
-      for (let step = 0; curEl && step < 6; step++, curEl = curEl.parentElement) {
-        const fk = Object.keys(curEl).find((k) => k.startsWith('__reactFiber$') || k.startsWith('__reactProps$'));
-        if (!fk) continue;
-        let f = curEl[fk];
-        for (let depth = 0; f && depth < 16; depth++, f = f.return) {
-          const p = f.memoizedProps || f;
-          if (p && typeof p === 'object') {
-            const cand = p.cascadeId || p.conversationId || p.activeCascadeId;
-            if (typeof cand === 'string' && cand && cand !== 'conversation') return cand;
-          }
-        }
+    let cur = node;
+    for (let step = 0; cur && step < 4; step++, cur = cur.parentElement) {
+      const fk = Object.keys(cur).find((k) => k.startsWith('__reactFiber$') || k.startsWith('__reactProps$'));
+      if (!fk) continue;
+      let fiber = cur[fk];
+      for (let d = 0; fiber && d < 12; d++, fiber = fiber.return) {
+        const p = fiber.memoizedProps || fiber;
+        const cid = p?.cascadeId || p?.conversationId || p?.activeCascadeId;
+        if (typeof cid === 'string' && cid && cid !== 'conversation') return cid;
       }
-    } catch (_) {}
+    }
     return '';
   };
 
@@ -123,17 +130,19 @@
     const direct = el?.closest?.('[data-cascade-id]')?.getAttribute('data-cascade-id');
     if (direct && direct !== 'conversation') return direct;
 
-    const qs = new URLSearchParams(location.search).get('cascadeId') || '';
-    if (qs && qs !== 'conversation') return qs;
+    const qsCid = new URLSearchParams(location.search).get('cascadeId');
+    if (qsCid && qsCid !== 'conversation') return qsCid;
 
-    const hashMatch = (location.hash || '').match(/[?&#]cascadeId=([^&#]+)/);
-    if (hashMatch?.[1] && hashMatch[1] !== 'conversation') return decodeURIComponent(hashMatch[1]);
+    const hashQ = location.hash?.indexOf('?');
+    if (hashQ >= 0) {
+      const hCid = new URLSearchParams(location.hash.slice(hashQ)).get('cascadeId');
+      if (hCid && hCid !== 'conversation') return hCid;
+    }
 
     const fiberCid = readFiberCascadeId(el);
     if (fiberCid) return fiberCid;
 
-    if (lastCascadeId && document.querySelectorAll('[data-sh-tools="1"]').length <= 1) return lastCascadeId;
-    return '';
+    return lastCascadeId && document.querySelectorAll('[data-sh-tools="1"]').length <= 1 ? lastCascadeId : '';
   };
 
   const collectVisibleCascadeIds = () => {
@@ -146,72 +155,61 @@
   };
 
   const detectFooterModelLabel = (toolsEl) => {
-    try {
-      const footer = toolsEl && toolsEl.closest ? toolsEl.closest('.agy-composer-footer') : document.querySelector('.agy-composer-footer');
-      if (!footer) return '';
-      for (const btn of footer.querySelectorAll('button, [role="button"]')) {
-        if (btn.closest('[data-sh-tools="1"]')) continue;
-        const txt = (btn.textContent || '').trim();
-        if (/Gemini|Claude|GPT/i.test(txt) && txt.length <= 48) return txt;
-      }
-    } catch (_) {}
-    return '';
+    const footer = toolsEl?.closest?.('.agy-composer-footer') || document.querySelector('.agy-composer-footer');
+    const btn = footer?.querySelector('[data-testid="model-selector-trigger"]');
+    if (!btn) return '';
+    const text = btn.textContent?.trim();
+    if (text) return text;
+    const aria = btn.getAttribute('aria-label') || '';
+    const prefix = 'Select model, current: ';
+    return aria.startsWith(prefix) ? aria.slice(prefix.length).trim() : '';
   };
 
   const resolveModelMax = (modelLabel) => {
     if (!modelLabel) return activeModelMax || DEFAULT_MAX_CONTEXT;
     if (modelMaxByName.has(modelLabel)) return modelMaxByName.get(modelLabel);
     const low = modelLabel.toLowerCase();
-    for (const [k, v] of modelMaxByName.entries()) {
-      if (low.includes(k.toLowerCase()) || k.toLowerCase().includes(low)) return v;
+    for (const [k, v] of modelMaxByName) {
+      const kl = k.toLowerCase();
+      if (low.includes(kl) || kl.includes(low)) return v;
     }
     return activeModelMax || DEFAULT_MAX_CONTEXT;
   };
 
   const updateModelConfigs = (data) => {
-    try {
-      const cfgs = (data && data.clientModelConfigs) || (data && data.cascadeModelConfigData && data.cascadeModelConfigData.clientModelConfigs);
-      if (Array.isArray(cfgs)) {
-        for (const c of cfgs) {
-          const label = c && (c.label || c.modelOrAlias?.model || '');
-          const maxT = Number(c && (c.maxTokens || c.maxContextTokens || 0));
-          if (label && maxT > 0) modelMaxByName.set(label, maxT);
-        }
+    const root = data?.cascadeModelConfigData || data;
+    if (!root || typeof root !== 'object') return;
+    if (Array.isArray(root.clientModelConfigs)) {
+      for (const c of root.clientModelConfigs) {
+        const label = c?.label || c?.modelOrAlias?.model || '';
+        const maxT = Number(c?.maxTokens || c?.maxContextTokens || 0);
+        if (label && maxT > 0) modelMaxByName.set(label, maxT);
       }
-      const def = data && (data.defaultOverrideModelConfig || data.cascadeModelConfigData?.defaultOverrideModelConfig);
-      const defAlias = def && (def.modelOrAlias?.model || def.modelOrAlias?.alias || '');
-      if (defAlias && modelMaxByName.has(defAlias)) {
-        activeModelName = defAlias;
-        activeModelMax = modelMaxByName.get(defAlias);
-      }
-    } catch (_) {}
-  };
-
-  const parseTokenGroups = (arr) => {
-    if (!Array.isArray(arr)) return [];
-    return arr.map((g) => ({
-      label: g.name || g.category || g.groupName || g.type || 'Context',
-      tokens: Number(g.numTokens ?? g.tokenCount ?? g.tokens ?? g.estimatedTokens ?? 0)
-    })).filter((g) => g.tokens > 0);
+    }
+    const def = root.defaultOverrideModelConfig?.modelOrAlias;
+    const defAlias = def?.model || def?.alias || '';
+    if (defAlias && modelMaxByName.has(defAlias)) {
+      activeModelName = defAlias;
+      activeModelMax = modelMaxByName.get(defAlias);
+    }
   };
 
   const extractUsageFromMetadata = (metas) => {
     if (!Array.isArray(metas) || metas.length === 0) return null;
     for (let i = metas.length - 1; i >= 0; i--) {
-      const cm = metas[i] && metas[i].chatModel;
+      const cm = metas[i]?.chatModel;
       if (!cm) continue;
       const cwm = cm.contextWindowMetadata || {};
-      const uStats = cm.usage || {};
-      let used = Number(cwm.estimatedTokensUsed || 0);
-      if (used <= 0) {
-        used = Number(uStats.inputTokens || 0) + Number(uStats.cacheReadTokens || 0) + Number(uStats.cacheCreationInputTokens || 0);
-      }
+      const u = cm.usage || {};
+      const used = Number(cwm.estimatedTokensUsed || 0)
+        || (Number(u.inputTokens || 0) + Number(u.cacheReadTokens || 0) + Number(u.cacheCreationInputTokens || 0));
       const max = Number(cwm.maxContextTokens || 0);
       const model = cm.modelDisplayName || cm.model || '';
-      const groups = parseTokenGroups(cwm.tokenBreakdown && cwm.tokenBreakdown.groups);
-      if (used > 0 || max > 0 || model) {
-        return { used, max, afterCompaction: 0, model, groups };
-      }
+      const rawGroups = Array.isArray(cwm.tokenBreakdown?.groups) ? cwm.tokenBreakdown.groups : [];
+      const groups = rawGroups
+        .map((g) => ({ label: g.name || g.category || g.type || 'Context', tokens: Number(g.numTokens || 0) }))
+        .filter((g) => g.tokens > 0);
+      if (used > 0 || max > 0 || model) return { used, max, model, groups };
     }
     return null;
   };
@@ -221,19 +219,11 @@
     const max = parsed.max > 0 ? parsed.max : resolveModelMax(parsed.model);
     const used = Math.max(0, Number(parsed.used || 0));
     const model = parsed.model || activeModelName || '';
-    const summary = (summaryByCascade[cid] && summaryByCascade[cid].summary) || '';
+    const summary = summaryByCascade[cid]?.summary || '';
     if (model) activeModelName = model;
     if (max > 0) activeModelMax = max;
 
-    usageByCascade.set(cid, {
-      cascadeId: cid,
-      summary,
-      model,
-      used,
-      max,
-      afterCompaction: Number(parsed.afterCompaction || 0),
-      groups: parsed.groups || []
-    });
+    usageByCascade.set(cid, { cid, summary, model, used, max, groups: parsed.groups });
 
     const key = `${used}|${max}|${model}`;
     if (cachedSentKey.get(cid) !== key && (used > 0 || max > 0)) {
@@ -244,8 +234,7 @@
 
   const inspectTrajectoryPayload = (cid, payload) => {
     if (!cid || !payload) return false;
-    const traj = payload.trajectory || payload;
-    const fromMeta = extractUsageFromMetadata(traj.generatorMetadata || payload.generatorMetadata);
+    const fromMeta = extractUsageFromMetadata(payload.trajectory?.generatorMetadata || payload.generatorMetadata);
     if (!fromMeta) return false;
     recordCascadeUsage(cid, fromMeta);
     return true;
@@ -266,63 +255,55 @@
   const origFetch = window.fetch;
   if (typeof origFetch === 'function' && !origFetch.__snowhaloWrapped) {
     const wrappedFetch = function(input, init) {
-      let isLs = false;
-      let url = '';
-      let reqCid = '';
-      try {
-        url = typeof input === 'string' ? input : (input && input.url) || '';
-        isLs = url.indexOf('/exa.') !== -1 || url.indexOf('LanguageServerService') !== -1;
-        if (isLs) {
-          const hdrs = (init && init.headers) || (input && input.headers);
-          if (hdrs) {
-            const tok = typeof hdrs.get === 'function'
-              ? hdrs.get('x-codeium-csrf-token')
-              : (hdrs['x-codeium-csrf-token'] || hdrs['X-Codeium-Csrf-Token']);
-            if (tok && tok !== csrfToken) {
-              csrfToken = Array.isArray(tok) ? tok[0] : String(tok);
-              scheduleContextRefresh('', 300);
-            }
-          }
-          if (init && typeof init.body === 'string' && init.body.includes('cascadeId')) {
-            const parsedBody = JSON.parse(init.body);
-            if (parsedBody && typeof parsedBody.cascadeId === 'string' && parsedBody.cascadeId) {
-              reqCid = parsedBody.cascadeId;
-              lastCascadeId = reqCid;
-            }
-          }
-        }
-      } catch (_) {}
+      const url = typeof input === 'string' ? input : input?.url || '';
+      const lsPos = url.indexOf(LS_PREFIX);
+      if (lsPos === -1) return origFetch.apply(this, arguments);
 
-      const p = origFetch.apply(this, arguments);
-      if (isLs && p && typeof p.then === 'function') {
-        const shouldParseJson = /(GetAllCascadeTrajectories|GetCascadeModelConfigData|GetUserStatus|GetCascadeTrajectoryGeneratorMetadata)/.test(url);
-        const shouldBumpRefresh = !shouldParseJson && /(SendUserCascadeMessage|HandleCascadeUserInteraction|GetCascadeTrajectorySteps|StartCascade|GetCascadeTrajectory)/.test(url);
-
-        if (shouldParseJson || shouldBumpRefresh) {
-          p.then((resp) => {
-            if (!resp || !resp.ok) return;
-            if (shouldBumpRefresh) {
-              scheduleContextRefresh(reqCid || lastCascadeId, 1600);
-              return;
-            }
-            if (typeof resp.clone !== 'function') return;
-            const ct = (resp.headers && resp.headers.get && resp.headers.get('content-type')) || '';
-            if (!ct.includes('json')) return;
-            resp.clone().json().then((json) => {
-              if (!json || typeof json !== 'object') return;
-              if (url.includes('GetAllCascadeTrajectories') && json.trajectorySummaries) {
-                summaryByCascade = json.trajectorySummaries;
-                scheduleContextRefresh('', 800);
-              } else if (url.includes('GetCascadeModelConfigData') || url.includes('GetUserStatus')) {
-                updateModelConfigs(json);
-              } else if (url.includes('GetCascadeTrajectoryGeneratorMetadata') && reqCid) {
-                if (inspectTrajectoryPayload(reqCid, json)) renderAllButtons();
-              }
-            }).catch(() => {});
-          }).catch(() => {});
-        }
+      const method = url.slice(lsPos + LS_PREFIX.length).split('?')[0];
+      const hdrs = init?.headers || input?.headers;
+      const tok = typeof hdrs?.get === 'function'
+        ? hdrs.get('x-codeium-csrf-token')
+        : (hdrs?.['x-codeium-csrf-token'] || hdrs?.['X-Codeium-Csrf-Token']);
+      if (tok && tok !== csrfToken) {
+        csrfToken = String(Array.isArray(tok) ? tok[0] : tok);
+        scheduleContextRefresh('', 300);
       }
-      return p;
+
+      let reqCid = '';
+      if (typeof init?.body === 'string' && init.body.includes('cascadeId')) {
+        try {
+          reqCid = JSON.parse(init.body)?.cascadeId || '';
+          if (reqCid) lastCascadeId = reqCid;
+        } catch (_) {}
+      }
+
+      const promise = origFetch.apply(this, arguments);
+      const isParse = PARSE_METHODS.has(method);
+      const isBump = !isParse && BUMP_METHODS.has(method);
+      if (!isParse && !isBump) return promise;
+
+      promise.then((resp) => {
+        if (!resp?.ok) return;
+        if (isBump) {
+          scheduleContextRefresh(reqCid || lastCascadeId, 1600);
+          return;
+        }
+        if (typeof resp.clone !== 'function') return;
+        if (!resp.headers?.get?.('content-type')?.includes('json')) return;
+        resp.clone().json().then((json) => {
+          if (!json || typeof json !== 'object') return;
+          if (method === 'GetAllCascadeTrajectories' && json.trajectorySummaries) {
+            summaryByCascade = json.trajectorySummaries;
+            scheduleContextRefresh('', 800);
+          } else if (method === 'GetCascadeModelConfigData' || method === 'GetUserStatus') {
+            updateModelConfigs(json);
+          } else if (method === 'GetCascadeTrajectoryGeneratorMetadata' && reqCid) {
+            if (inspectTrajectoryPayload(reqCid, json)) renderAllButtons();
+          }
+        }).catch(() => {});
+      }).catch(() => {});
+
+      return promise;
     };
     wrappedFetch.__snowhaloWrapped = true;
     window.fetch = wrappedFetch;
@@ -330,14 +311,13 @@
 
   const rpcCall = async (method, payload) => {
     const tok = readCsrf();
-    const headers = { 'Content-Type': 'application/json' };
-    if (tok) headers['x-codeium-csrf-token'] = tok;
-    const resp = await origFetch('/exa.language_server_pb.LanguageServerService/' + method, {
+    const headers = tok ? { 'Content-Type': 'application/json', 'x-codeium-csrf-token': tok } : { 'Content-Type': 'application/json' };
+    const resp = await origFetch(LS_PREFIX + method, {
       method: 'POST',
       headers,
       body: JSON.stringify(payload || {})
     });
-    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     return resp.json();
   };
 
@@ -351,14 +331,11 @@
     if (ms.inFlight) return;
 
     const sum = summaryByCascade[cid];
-    const currentMtime = (sum && (sum.lastModifiedTime || sum.lastUserInputTime || String(sum.stepCount || ''))) || '';
-    if (!force && ms.totalMeta > 0 && currentMtime && ms.mtime === currentMtime && usageByCascade.has(cid)) {
-      return;
-    }
+    const currentMtime = sum?.lastModifiedTime || sum?.lastUserInputTime || String(sum?.stepCount || '');
+    if (!force && ms.totalMeta > 0 && currentMtime && ms.mtime === currentMtime && usageByCascade.has(cid)) return;
 
     ms.inFlight = true;
     try {
-      // Fast lightweight path once totalMeta has been discovered: only fetch the tail metadata (~2KB).
       if (ms.totalMeta > 0) {
         const offset = Math.max(0, ms.totalMeta - 2);
         const gmResp = await rpcCall('GetCascadeTrajectoryGeneratorMetadata', {
@@ -366,20 +343,16 @@
           generatorMetadataOffset: offset,
           includeMessages: false
         });
-        const list = Array.isArray(gmResp && gmResp.generatorMetadata) ? gmResp.generatorMetadata : [];
-        const total = Number((gmResp && gmResp.numTotalGeneratorMetadata) || (offset + list.length));
-        if (total > ms.totalMeta) {
-          ms.totalMeta = total;
-          if (total > offset + list.length) {
-            const tailResp = await rpcCall('GetCascadeTrajectoryGeneratorMetadata', {
-              cascadeId: cid,
-              generatorMetadataOffset: Math.max(0, total - 3),
-              includeMessages: false
-            });
-            inspectTrajectoryPayload(cid, tailResp);
-          } else {
-            inspectTrajectoryPayload(cid, gmResp);
-          }
+        const list = Array.isArray(gmResp?.generatorMetadata) ? gmResp.generatorMetadata : [];
+        const total = Number(gmResp?.numTotalGeneratorMetadata || (offset + list.length));
+        if (total > ms.totalMeta) ms.totalMeta = total;
+        if (total > offset + list.length) {
+          const tailResp = await rpcCall('GetCascadeTrajectoryGeneratorMetadata', {
+            cascadeId: cid,
+            generatorMetadataOffset: Math.max(0, total - 3),
+            includeMessages: false
+          });
+          inspectTrajectoryPayload(cid, tailResp);
         } else {
           inspectTrajectoryPayload(cid, gmResp);
         }
@@ -387,25 +360,18 @@
         return;
       }
 
-      // One-time bootstrap to discover generatorMetadata length for an unseen cascadeId.
-      const trajResp = await rpcCall('GetCascadeTrajectory', {
-        cascadeId: cid,
-        verbosity: 2,
-        trajectoryVerbosity: 2
-      });
-      let ok = inspectTrajectoryPayload(cid, trajResp);
-      const totalMeta = Number(trajResp && trajResp.numTotalGeneratorMetadata || 0);
-      const loadedMeta = Array.isArray(trajResp?.trajectory?.generatorMetadata) ? trajResp.trajectory.generatorMetadata.length : 0;
+      const trajResp = await rpcCall('GetCascadeTrajectory', { cascadeId: cid, verbosity: 2, trajectoryVerbosity: 2 });
+      const ok = inspectTrajectoryPayload(cid, trajResp);
+      const totalMeta = Number(trajResp?.numTotalGeneratorMetadata || 0);
+      const loadedLen = Array.isArray(trajResp?.trajectory?.generatorMetadata) ? trajResp.trajectory.generatorMetadata.length : 0;
       if (totalMeta > 0) ms.totalMeta = totalMeta;
-      if ((!ok || totalMeta > loadedMeta) && totalMeta > 0) {
-        try {
-          const gmResp = await rpcCall('GetCascadeTrajectoryGeneratorMetadata', {
-            cascadeId: cid,
-            generatorMetadataOffset: Math.max(0, totalMeta - 4),
-            includeMessages: false
-          });
-          inspectTrajectoryPayload(cid, gmResp);
-        } catch (_) {}
+      if ((!ok || totalMeta > loadedLen) && totalMeta > 0) {
+        const gmResp = await rpcCall('GetCascadeTrajectoryGeneratorMetadata', {
+          cascadeId: cid,
+          generatorMetadataOffset: Math.max(0, totalMeta - 4),
+          includeMessages: false
+        });
+        inspectTrajectoryPayload(cid, gmResp);
       }
       if (currentMtime) ms.mtime = currentMtime;
     } catch (_) {
@@ -418,8 +384,7 @@
     if (!location.protocol.startsWith('http') || shState.contextDisplay === false) return;
     if (Object.keys(summaryByCascade).length === 0) {
       try {
-        const summariesResp = await rpcCall('GetAllCascadeTrajectories', {});
-        summaryByCascade = (summariesResp && summariesResp.trajectorySummaries) || {};
+        summaryByCascade = (await rpcCall('GetAllCascadeTrajectories', {}))?.trajectorySummaries || {};
       } catch (_) {}
     }
 
@@ -428,7 +393,6 @@
       renderAllButtons();
       return;
     }
-
     await Promise.all(cids.map((cid) => refreshOneCascade(cid, force)));
     renderAllButtons();
   };
@@ -462,57 +426,43 @@
   };
 
   const isLightTheme = () => {
-    try {
-      const root = document.documentElement;
-      if (root.classList.contains('dark')) return false;
-      if (root.classList.contains('light')) return true;
-      const scheme = root.style.colorScheme || getComputedStyle(root).colorScheme;
-      if (scheme === 'light') return true;
-      if (scheme === 'dark') return false;
-      const bg = getComputedStyle(document.body).backgroundColor;
-      const m = bg && bg.match(/\d+/g);
-      if (m && m.length >= 3) {
-        const lum = 0.299 * +m[0] + 0.587 * +m[1] + 0.114 * +m[2];
-        if (+(m[3] ?? 255) > 20) return lum > 140;
-      }
-    } catch (_) {}
-    return false;
+    const root = document.documentElement;
+    if (root.classList.contains('dark')) return false;
+    if (root.classList.contains('light')) return true;
+    const scheme = root.style.colorScheme || getComputedStyle(root).colorScheme;
+    if (scheme === 'light' || scheme === 'dark') return scheme === 'light';
+    const m = getComputedStyle(document.body).backgroundColor.match(/\d+/g);
+    if (!m || m.length < 3 || Number(m[3] ?? 255) <= 20) return false;
+    return 0.299 * +m[0] + 0.587 * +m[1] + 0.114 * +m[2] > 140;
   };
 
   const fmtTokens = (n) => {
     if (!Number.isFinite(n) || n <= 0) return '0';
-    if (n >= 1000000) return (n / 1000000).toFixed(2).replace(/\.00$/, '') + 'M';
-    if (n >= 1000) return (n / 1000).toFixed(1).replace(/\.0$/, '') + 'K';
+    if (n >= 1000000) return `${(n / 1000000).toFixed(2).replace(/\.00$/, '')}M`;
+    if (n >= 1000) return `${(n / 1000).toFixed(1).replace(/\.0$/, '')}K`;
     return String(Math.round(n));
   };
 
-  const fmtExact = (n) => Number.isFinite(n) && n > 0 ? Math.round(n).toLocaleString('en-US') : '0';
+  const fmtExact = (n) => (Number.isFinite(n) && n > 0 ? Math.round(n).toLocaleString('en-US') : '0');
 
   const getContextDisplayData = (cascadeId, anchorEl) => {
-    const footerModel = detectFooterModelLabel(anchorEl);
     const live = cascadeId ? usageByCascade.get(cascadeId) : null;
-    const model = (live && live.model) || footerModel || activeModelName || '';
-    const max = (live && live.max > 0) ? live.max : resolveModelMax(model);
-    const used = live ? Math.max(0, Number(live.used || 0)) : 0;
+    const model = live?.model || detectFooterModelLabel(anchorEl) || activeModelName || '';
+    const max = live?.max > 0 ? live.max : resolveModelMax(model);
+    const used = Math.max(0, Number(live?.used || 0));
     const pct = max > 0 ? Math.min(100, Math.max(0, Math.round((used / max) * 100))) : 0;
-    const title = (live && live.summary)
-      || (cascadeId && summaryByCascade[cascadeId] && summaryByCascade[cascadeId].summary)
-      || (cascadeId ? cascadeId.slice(0, 8) : '当前会话');
     return {
       pct,
       used,
       max,
       model,
-      title,
       subtitle: `${fmtTokens(used)} / ${fmtTokens(max)}`,
-      afterCompaction: (live && live.afterCompaction) || 0,
-      groups: (live && live.groups) || []
+      groups: live?.groups || []
     };
   };
 
   const closePopover = () => {
-    const old = document.getElementById('snowhalo-popover');
-    if (old) old.remove();
+    document.getElementById('snowhalo-popover')?.remove();
     openPopover = null;
     document.querySelectorAll('.sh-sb-btn, .sh-ctx-btn').forEach((el) => el.setAttribute('aria-expanded', 'false'));
   };
@@ -523,31 +473,32 @@
     const ph = pop.offsetHeight || 210;
     const left = Math.max(8, Math.min(rect.right - pw, window.innerWidth - pw - 8));
     const top = rect.top > ph + 16 ? rect.top - ph - 8 : Math.min(window.innerHeight - ph - 8, rect.bottom + 8);
-    pop.style.left = left + 'px';
-    pop.style.top = top + 'px';
+    pop.style.left = `${left}px`;
+    pop.style.top = `${top}px`;
   };
 
   const showSandboxMenu = (anchor) => {
-    if (openPopover && openPopover.kind === 'sandbox') { closePopover(); return; }
+    if (openPopover?.kind === 'sandbox') { closePopover(); return; }
     closePopover();
     openPopover = { kind: 'sandbox', anchor };
     anchor.setAttribute('aria-expanded', 'true');
+
     const pop = document.createElement('div');
     pop.id = 'snowhalo-popover';
-    pop.className = 'sh-popover' + (isLightTheme() ? ' is-light' : '');
+    pop.className = `sh-popover${isLightTheme() ? ' is-light' : ''}`;
 
     const head = document.createElement('div');
     head.className = 'sh-pop-head is-flat';
-    head.innerHTML = '<span>运行权限</span>';
+    head.textContent = '运行权限';
     pop.appendChild(head);
 
     for (const lvl of LEVELS) {
       const active = shState.effectiveLevel === lvl.id;
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'sh-opt' + (active ? ' is-active' : '');
+      btn.className = `sh-opt${active ? ' is-active' : ''}`;
       btn.title = lvl.desc;
-      btn.innerHTML = `<span class="sh-opt-main"><strong>${lvl.label}</strong><small>${lvl.hint || lvl.desc}</small></span>${active ? '<svg class="sh-check" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>' : ''}`;
+      btn.innerHTML = `<span class="sh-opt-main"><strong>${lvl.label}</strong><small>${lvl.hint}</small></span>${active ? '<svg class="sh-check" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>' : ''}`;
       btn.onclick = (ev) => {
         ev.stopPropagation();
         shState.effectiveLevel = lvl.id;
@@ -558,6 +509,7 @@
       };
       pop.appendChild(btn);
     }
+
     document.body.appendChild(pop);
     positionPopover(pop, anchor);
   };
@@ -568,9 +520,22 @@
     return 'var(--color-primary, #60a5fa)';
   };
 
+  const mkKvRow = (label, valText, titleText) => {
+    const r = document.createElement('div');
+    r.className = 'sh-ctx-kv-row';
+    const l = document.createElement('span');
+    l.textContent = label;
+    const v = document.createElement('span');
+    v.className = 'sh-mono';
+    v.style.fontWeight = '600';
+    v.textContent = valText;
+    if (titleText) v.title = titleText;
+    r.append(l, v);
+    return r;
+  };
+
   const fillContextPopover = (pop, cid, anchorEl) => {
     const info = getContextDisplayData(cid, anchorEl);
-    const strokeColor = getAccentColor(info.pct);
     pop.innerHTML = '';
 
     const head = document.createElement('div');
@@ -591,30 +556,13 @@
 
     const kv = document.createElement('div');
     kv.className = 'sh-ctx-kv';
-    const mkKv = (label, valText, titleText) => {
-      const r = document.createElement('div');
-      r.className = 'sh-ctx-kv-row';
-      const l = document.createElement('span');
-      l.textContent = label;
-      const v = document.createElement('span');
-      v.className = 'sh-mono';
-      v.style.fontWeight = '600';
-      v.textContent = valText;
-      if (titleText) v.title = titleText;
-      r.appendChild(l);
-      r.appendChild(v);
-      return r;
-    };
-    kv.appendChild(mkKv('当前上下文', `${fmtTokens(info.used)}`, `${fmtExact(info.used)} tokens`));
-    kv.appendChild(mkKv('最大上下文', `${fmtTokens(info.max)}`, `${fmtExact(info.max)} tokens`));
-    if (info.afterCompaction > 0) {
-      kv.appendChild(mkKv('压缩后预估', `~${fmtTokens(info.afterCompaction)}`, `${fmtExact(info.afterCompaction)} tokens`));
-    }
+    kv.appendChild(mkKvRow('当前上下文', fmtTokens(info.used), `${fmtExact(info.used)} tokens`));
+    kv.appendChild(mkKvRow('最大上下文', fmtTokens(info.max), `${fmtExact(info.max)} tokens`));
     body.appendChild(kv);
 
     const bar = document.createElement('div');
     bar.className = 'sh-ctx-bar';
-    bar.innerHTML = `<span style="width:${info.pct}%;background:${strokeColor};"></span>`;
+    bar.innerHTML = `<span style="width:${info.pct}%;background:${getAccentColor(info.pct)};"></span>`;
     body.appendChild(bar);
 
     if (info.groups.length > 0) {
@@ -628,8 +576,7 @@
         const valEl = document.createElement('span');
         valEl.className = 'sh-mono';
         valEl.textContent = fmtTokens(g.tokens);
-        row.appendChild(nameEl);
-        row.appendChild(valEl);
+        row.append(nameEl, valEl);
         grpWrap.appendChild(row);
       }
       body.appendChild(grpWrap);
@@ -638,7 +585,7 @@
   };
 
   const showContextPopover = (anchor) => {
-    if (openPopover && openPopover.kind === 'ctx') { closePopover(); return; }
+    if (openPopover?.kind === 'ctx') { closePopover(); return; }
     closePopover();
     const cid = getPaneCascadeId(anchor);
     openPopover = { kind: 'ctx', anchor, cascadeId: cid };
@@ -647,7 +594,7 @@
 
     const pop = document.createElement('div');
     pop.id = 'snowhalo-popover';
-    pop.className = 'sh-popover' + (isLightTheme() ? ' is-light' : '');
+    pop.className = `sh-popover${isLightTheme() ? ' is-light' : ''}`;
     pop.style.minWidth = '248px';
     fillContextPopover(pop, cid, anchor);
 
@@ -664,33 +611,32 @@
       const sbSig = `${current.id}|${current.label}`;
       if (sbBtn.dataset.shSig !== sbSig) {
         sbBtn.dataset.shSig = sbSig;
-        sbBtn.className = 'sh-sb-btn' + (current.id === 'SNOWHALO_UNRESTRICTED' ? ' is-unrestricted' : '');
+        sbBtn.className = `sh-sb-btn${current.id === 'SNOWHALO_UNRESTRICTED' ? ' is-unrestricted' : ''}`;
         sbBtn.title = `SnowHalo 运行权限：${current.label}（点击切换）`;
         sbBtn.innerHTML = `<svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg><span>${current.label}</span><svg width="10.5" height="10.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="opacity:.65"><polyline points="6 9 12 15 18 9"/></svg>`;
       }
     }
 
-    if (ctxBtn) {
-      const enabled = shState.contextDisplay !== false;
-      if (!enabled) {
-        if (ctxBtn.dataset.shSig !== 'hidden') {
-          ctxBtn.dataset.shSig = 'hidden';
-          ctxBtn.style.display = 'none';
-        }
-        return;
+    if (!ctxBtn) return;
+    if (shState.contextDisplay === false) {
+      if (ctxBtn.dataset.shSig !== 'hidden') {
+        ctxBtn.dataset.shSig = 'hidden';
+        ctxBtn.style.display = 'none';
       }
-      const info = getContextDisplayData(getPaneCascadeId(tools), tools);
-      const color = getAccentColor(info.pct);
-      const ctxSig = `${info.pct}|${info.subtitle}|${color}`;
-      if (ctxBtn.dataset.shSig !== ctxSig) {
-        ctxBtn.dataset.shSig = ctxSig;
-        ctxBtn.style.display = 'inline-flex';
-        const r = 7.5;
-        const circ = 2 * Math.PI * r;
-        const dashOffset = circ * (1 - Math.min(100, Math.max(0, info.pct)) / 100);
-        ctxBtn.title = `模型上下文 ${info.pct}%（${info.subtitle}）`;
-        ctxBtn.innerHTML = `<svg width="18" height="18" viewBox="0 0 20 20" style="transform:rotate(-90deg)"><circle cx="10" cy="10" r="${r}" fill="none" stroke="currentColor" stroke-opacity="0.2" stroke-width="2.2"/><circle cx="10" cy="10" r="${r}" fill="none" stroke="${color}" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="${circ.toFixed(2)}" stroke-dashoffset="${dashOffset.toFixed(2)}"/></svg>`;
-      }
+      return;
+    }
+
+    const info = getContextDisplayData(getPaneCascadeId(tools), tools);
+    const color = getAccentColor(info.pct);
+    const ctxSig = `${info.pct}|${info.subtitle}|${color}`;
+    if (ctxBtn.dataset.shSig !== ctxSig) {
+      ctxBtn.dataset.shSig = ctxSig;
+      ctxBtn.style.display = 'inline-flex';
+      const r = 7.5;
+      const circ = 2 * Math.PI * r;
+      const dashOffset = circ * (1 - info.pct / 100);
+      ctxBtn.title = `模型上下文 ${info.pct}%（${info.subtitle}）`;
+      ctxBtn.innerHTML = `<svg width="18" height="18" viewBox="0 0 20 20" style="transform:rotate(-90deg)"><circle cx="10" cy="10" r="${r}" fill="none" stroke="currentColor" stroke-opacity="0.2" stroke-width="2.2"/><circle cx="10" cy="10" r="${r}" fill="none" stroke="${color}" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="${circ.toFixed(2)}" stroke-dashoffset="${dashOffset.toFixed(2)}"/></svg>`;
     }
   };
 
@@ -712,8 +658,7 @@
     ctxBtn.setAttribute('aria-expanded', 'false');
     ctxBtn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); showContextPopover(ctxBtn); };
 
-    tools.appendChild(sbBtn);
-    tools.appendChild(ctxBtn);
+    tools.append(sbBtn, ctxBtn);
     renderButtonContent(tools);
 
     const rightBox = footer.querySelector(':scope > div.shrink-0');
@@ -721,32 +666,26 @@
       rightBox.insertBefore(tools, rightBox.firstChild);
       return;
     }
-    const sendWrap = footer.querySelector('[data-testid="chat-composer-send-wrapper"]') || footer.lastElementChild;
     tools.style.marginLeft = 'auto';
-    if (sendWrap && sendWrap.parentElement === footer) footer.insertBefore(tools, sendWrap);
-    else footer.appendChild(tools);
+    footer.appendChild(tools);
   };
 
   const renderAllButtons = () => {
     document.querySelectorAll('[data-sh-tools="1"]').forEach(renderButtonContent);
-    if (openPopover && openPopover.kind === 'ctx') {
-      const pop = document.getElementById('snowhalo-popover');
-      if (pop) {
-        const activeCid = openPopover.cascadeId || getPaneCascadeId(openPopover.anchor);
-        openPopover.cascadeId = activeCid;
-        fillContextPopover(pop, activeCid, openPopover.anchor);
-        positionPopover(pop, openPopover.anchor);
-      }
-    }
+    if (openPopover?.kind !== 'ctx') return;
+    const pop = document.getElementById('snowhalo-popover');
+    if (!pop) return;
+    openPopover.cascadeId = openPopover.cascadeId || getPaneCascadeId(openPopover.anchor);
+    fillContextPopover(pop, openPopover.cascadeId, openPopover.anchor);
+    positionPopover(pop, openPopover.anchor);
   };
 
   const syncComposerControls = () => {
     syncTimer = 0;
     if (!location.protocol.startsWith('http')) return;
     ensureStyle();
-    const footers = document.querySelectorAll('.agy-composer-footer');
     let mountedNew = false;
-    footers.forEach((footer) => {
+    document.querySelectorAll('.agy-composer-footer').forEach((footer) => {
       if (!footer.querySelector('[data-sh-tools="1"]')) {
         mountToolsInFooter(footer);
         mountedNew = true;
@@ -756,24 +695,20 @@
   };
 
   const scheduleSync = () => {
-    if (syncTimer) return;
-    syncTimer = setTimeout(syncComposerControls, 140);
+    if (!syncTimer) syncTimer = setTimeout(syncComposerControls, 140);
   };
 
   window.__snowhaloSyncState = (next) => {
-    if (next && typeof next === 'object') {
-      shState = { ...shState, ...next };
-      window.__snowhaloMarkdownMenu = shState.markdownMenu !== false;
-      renderAllButtons();
-    }
+    if (!next || typeof next !== 'object') return;
+    shState = { ...shState, ...next };
+    window.__snowhaloMarkdownMenu = shState.markdownMenu !== false;
+    renderAllButtons();
   };
 
   // Markdown file right-click Explorer reveal menu
   const menuId = 'snowhalo-ctx-menu';
   const closeMdMenu = () => { document.getElementById(menuId)?.remove(); };
-
   const stripLineSuffix = (p) => p.replace(/(?:#L\d+(?:-L?\d+)?|:\d+(?::\d+)?)$/i, '');
-
   const isDirectWinPath = (s) => /^[A-Za-z]:[\\/]/.test(s) || /^\\\\[^\\/\s]+[\\/]/.test(s);
 
   const toLocalWindowsPath = (raw) => {
@@ -786,9 +721,7 @@
       try { u = new URL(s); } catch (_) { return ''; }
       if (u.protocol !== 'file:' && u.protocol !== 'vscode-file:') return '';
       const pathname = decodeURIComponent(u.pathname || '');
-      if (/^\/[A-Za-z]:[\\/]/.test(pathname)) {
-        return stripLineSuffix(pathname.slice(1)).replace(/\//g, '\\');
-      }
+      if (/^\/[A-Za-z]:[\\/]/.test(pathname)) return stripLineSuffix(pathname.slice(1)).replace(/\//g, '\\');
       if (u.protocol === 'file:' && u.hostname && u.hostname !== 'localhost') {
         return stripLineSuffix(`\\\\${u.hostname}${pathname}`).replace(/\//g, '\\');
       }
@@ -796,8 +729,7 @@
     }
 
     const plain = /^\/[A-Za-z]:[\\/]/.test(s) ? s.slice(1) : s;
-    if (!isDirectWinPath(plain)) return '';
-    return stripLineSuffix(plain).replace(/\//g, '\\');
+    return isDirectWinPath(plain) ? stripLineSuffix(plain).replace(/\//g, '\\') : '';
   };
 
   const extractPath = (target) => {
@@ -829,9 +761,7 @@
   document.addEventListener('click', (e) => {
     closeMdMenu();
     const pop = document.getElementById('snowhalo-popover');
-    if (pop && !pop.contains(e.target) && !(openPopover && openPopover.anchor.contains(e.target))) {
-      closePopover();
-    }
+    if (pop && !pop.contains(e.target) && !openPopover?.anchor.contains(e.target)) closePopover();
   }, true);
 
   document.addEventListener('keydown', (e) => {
@@ -846,15 +776,15 @@
     e.preventDefault();
     e.stopPropagation();
     ensureStyle();
+
     const menu = document.createElement('div');
     menu.id = menuId;
-    menu.className = 'sh-popover' + (isLightTheme() ? ' is-light' : '');
-    Object.assign(menu.style, {
-      left: Math.min(e.clientX, window.innerWidth - 196) + 'px',
-      top: Math.min(e.clientY, window.innerHeight - 92) + 'px',
-      minWidth: '176px',
-      zIndex: '1000002'
-    });
+    menu.className = `sh-popover${isLightTheme() ? ' is-light' : ''}`;
+    menu.style.left = `${Math.min(e.clientX, window.innerWidth - 196)}px`;
+    menu.style.top = `${Math.min(e.clientY, window.innerHeight - 92)}px`;
+    menu.style.minWidth = '176px';
+    menu.style.zIndex = '1000002';
+
     const mkItem = (label, onClick) => {
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -863,41 +793,40 @@
       btn.onclick = (ev) => { ev.stopPropagation(); closeMdMenu(); onClick(); };
       return btn;
     };
-    menu.appendChild(mkItem('在资源管理器中打开', () => console.debug('__SNOWHALO_REVEAL__:' + fsPath)));
-    menu.appendChild(mkItem('复制路径', () => navigator.clipboard?.writeText(fsPath).catch(() => {})));
+    menu.append(
+      mkItem('在资源管理器中打开', () => sendCmd({ action: 'reveal', path: fsPath })),
+      mkItem('复制路径', () => navigator.clipboard?.writeText(fsPath).catch(() => {}))
+    );
     (document.body || document.documentElement).appendChild(menu);
   }, true);
 
-  if (location.protocol.startsWith('http')) {
-    const hasRelevantAddedNode = (mutations) => {
-      for (const m of mutations) {
-        if (!m.addedNodes || m.addedNodes.length === 0) continue;
-        for (const n of m.addedNodes) {
-          if (n.nodeType !== 1) continue;
-          const el = n;
-          if (el.id === 'snowhalo-popover' || el.id === 'snowhalo-ctx-menu' || el.dataset?.shTools === '1') continue;
-          if (el.closest && el.closest('[data-sh-tools="1"]')) continue;
-          if (el.classList?.contains('agy-composer-footer') || el.querySelector?.('.agy-composer-footer:not(:has([data-sh-tools="1"]))')) {
-            return true;
-          }
+  if (!location.protocol.startsWith('http')) return;
+
+  const hasNewFooter = (mutations) => {
+    for (const m of mutations) {
+      if (!m.addedNodes?.length) continue;
+      for (const n of m.addedNodes) {
+        if (n.nodeType !== 1) continue;
+        if (n.id === 'snowhalo-popover' || n.id === 'snowhalo-ctx-menu' || n.dataset?.shTools === '1') continue;
+        if (n.closest?.('[data-sh-tools="1"]')) continue;
+        if (n.classList?.contains('agy-composer-footer') || n.querySelector?.('.agy-composer-footer:not(:has([data-sh-tools="1"]))')) {
+          return true;
         }
       }
-      return false;
-    };
+    }
+    return false;
+  };
 
-    const obs = new MutationObserver((mutations) => {
-      if (hasRelevantAddedNode(mutations)) scheduleSync();
-    });
-    obs.observe(document.documentElement, { childList: true, subtree: true });
+  const obs = new MutationObserver((mutations) => { if (hasNewFooter(mutations)) scheduleSync(); });
+  obs.observe(document.documentElement, { childList: true, subtree: true });
 
-    syncComposerControls();
-    sendCmd({ action: 'sync' });
-    scheduleContextRefresh('', 900);
+  syncComposerControls();
+  sendCmd({ action: 'sync' });
+  scheduleContextRefresh('', 900);
 
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible' && shState.contextDisplay !== false) {
-        scheduleContextRefresh('', 400);
-      }
-    });
-  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && shState.contextDisplay !== false) {
+      scheduleContextRefresh('', 400);
+    }
+  });
 })();
