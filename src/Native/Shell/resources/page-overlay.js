@@ -120,24 +120,14 @@
   };
 
   const getPaneCascadeId = (el) => {
-    const direct = el && el.closest && (
-      el.closest('[data-quotable-pane-cascade-id]')?.getAttribute('data-quotable-pane-cascade-id') ||
-      el.closest('[data-cascade-id]')?.getAttribute('data-cascade-id')
-    );
+    const direct = el?.closest?.('[data-cascade-id]')?.getAttribute('data-cascade-id');
     if (direct && direct !== 'conversation') return direct;
-
-    const view = el && el.closest && el.closest('[data-testid="conversation-view"]');
-    if (view) {
-      const inner = view.querySelector('[data-quotable-pane-cascade-id], [data-cascade-id]');
-      const innerCid = inner && (inner.getAttribute('data-quotable-pane-cascade-id') || inner.getAttribute('data-cascade-id'));
-      if (innerCid && innerCid !== 'conversation') return innerCid;
-    }
 
     const qs = new URLSearchParams(location.search).get('cascadeId') || '';
     if (qs && qs !== 'conversation') return qs;
 
     const hashMatch = (location.hash || '').match(/[?&#]cascadeId=([^&#]+)/);
-    if (hashMatch && hashMatch[1] && hashMatch[1] !== 'conversation') return decodeURIComponent(hashMatch[1]);
+    if (hashMatch?.[1] && hashMatch[1] !== 'conversation') return decodeURIComponent(hashMatch[1]);
 
     const fiberCid = readFiberCascadeId(el);
     if (fiberCid) return fiberCid;
@@ -780,106 +770,60 @@
 
   // Markdown file right-click Explorer reveal menu
   const menuId = 'snowhalo-ctx-menu';
-  const closeMdMenu = () => { const m = document.getElementById(menuId); if (m) m.remove(); };
+  const closeMdMenu = () => { document.getElementById(menuId)?.remove(); };
 
-  const normalizePathCandidate = (raw) => {
+  const stripLineSuffix = (p) => p.replace(/(?:#L\d+(?:-L?\d+)?|:\d+(?::\d+)?)$/i, '');
+
+  const isDirectWinPath = (s) => /^[A-Za-z]:[\\/]/.test(s) || /^\\\\[^\\/\s]+[\\/]/.test(s);
+
+  const toLocalWindowsPath = (raw) => {
     if (typeof raw !== 'string') return '';
-    let s = raw.trim();
+    const s = raw.trim().replace(/^["']|["']$/g, '');
     if (!s || s.length > 1024) return '';
 
-    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) {
-      try { s = decodeURIComponent(s); } catch (_) {}
-      const winInUri = s.match(/\/([A-Za-z]:[\\/][^?#"'<>|*\r\n]+)/);
-      if (winInUri) {
-        let p = winInUri[1].replace(/[),.;:'"]+$/, '');
-        p = p.replace(/:\d+(?::\d+)?$/, '');
-        return p.replace(/\//g, '\\');
+    if (s.includes('://')) {
+      let u;
+      try { u = new URL(s); } catch (_) { return ''; }
+      if (u.protocol !== 'file:' && u.protocol !== 'vscode-file:') return '';
+      const pathname = decodeURIComponent(u.pathname || '');
+      if (/^\/[A-Za-z]:[\\/]/.test(pathname)) {
+        return stripLineSuffix(pathname.slice(1)).replace(/\//g, '\\');
       }
-      const uncMatch = s.match(/^file:\/\/([^/\\][^?#]*)/i);
-      if (uncMatch && uncMatch[1] && !uncMatch[1].startsWith('localhost/')) {
-        let p = '\\\\' + uncMatch[1].split(/[?#]/)[0];
-        p = p.replace(/#L\d+(?:-L?\d+)?$/i, '').replace(/:\d+(?::\d+)?$/, '');
-        return p.replace(/\//g, '\\');
+      if (u.protocol === 'file:' && u.hostname && u.hostname !== 'localhost') {
+        return stripLineSuffix(`\\\\${u.hostname}${pathname}`).replace(/\//g, '\\');
       }
       return '';
     }
 
-    if (/^\/[A-Za-z]:[\\/]/.test(s)) s = s.slice(1);
-    const m = s.match(/([A-Za-z]:[\\/][^<>:"|?*\r\n]+|\\\\[^\\/\s]+[\\/][^<>:"|?*\r\n]+)/);
-    if (!m) return '';
-    let p = m[1].trim().replace(/[),.;:'"]+$/, '');
-    p = p.replace(/#L\d+(?:-L?\d+)?$/i, '').replace(/:\d+(?::\d+)?$/, '');
-    return p.replace(/\//g, '\\');
-  };
-
-  const extractFromObj = (obj, depth = 0, seen = new Set()) => {
-    if (!obj || typeof obj !== 'object' || depth > 3 || seen.has(obj)) return '';
-    seen.add(obj);
-    const keys = ['fsPath', 'href', 'url', 'uri', 'path', 'filePath', 'fullPath', 'targetPath', 'dataPath', 'fileUri', 'fileUrl', 'linkUrl', 'targetUri', 'documentUri', 'dataHref', 'tooltip', 'title'];
-    for (const k of keys) {
-      const v = obj[k];
-      if (typeof v === 'string') {
-        const p = normalizePathCandidate(v);
-        if (p) return p;
-      } else if (v && typeof v === 'object' && depth < 3) {
-        const p = extractFromObj(v, depth + 1, seen);
-        if (p) return p;
-      }
-    }
-    for (const sub of ['properties', 'node', 'file', 'resource', 'target', 'item', 'data']) {
-      if (obj[sub] && typeof obj[sub] === 'object') {
-        const p = extractFromObj(obj[sub], depth + 1, seen);
-        if (p) return p;
-      }
-    }
-    return '';
+    const plain = /^\/[A-Za-z]:[\\/]/.test(s) ? s.slice(1) : s;
+    if (!isDirectWinPath(plain)) return '';
+    return stripLineSuffix(plain).replace(/\//g, '\\');
   };
 
   const extractPath = (target) => {
-    const start = target && target.nodeType === 3 ? target.parentElement : target;
-    const attrNames = ['href', 'data-href', 'data-uri', 'data-url', 'data-path', 'data-file-path', 'data-tooltip', 'title', 'aria-label'];
+    const start = target?.nodeType === 3 ? target.parentElement : target;
+    if (!start || typeof start.closest !== 'function') return '';
 
-    let cur = start;
-    for (let step = 0; cur && step < 6; step++, cur = cur.parentElement) {
-      if (typeof cur.getAttribute === 'function') {
-        for (const attr of attrNames) {
-          const val = cur.getAttribute(attr);
-          if (val) {
-            const p = normalizePathCandidate(val);
-            if (p) return p;
-          }
-        }
-      }
-      try {
-        for (const k of Object.keys(cur)) {
-          if (k.startsWith('__reactProps$')) {
-            const p = extractFromObj(cur[k]);
-            if (p) return p;
-          }
-        }
-      } catch (_) {}
-    }
-
-    try {
-      let el = start;
-      for (let step = 0; el && step < 5; step++, el = el.parentElement) {
-        const fk = Object.keys(el).find((k) => k.startsWith('__reactFiber$'));
-        if (!fk) continue;
-        let f = el[fk];
-        for (let d = 0; f && d < 14; d++, f = f.return) {
-          const p = extractFromObj(f.memoizedProps);
-          if (p) return p;
-        }
-      }
-    } catch (_) {}
-
-    const sel = (window.getSelection?.()?.toString() || '').trim();
-    if (sel) {
-      const p = normalizePathCandidate(sel);
+    const linkOrPill = start.closest('[data-uri], a[href]');
+    if (linkOrPill) {
+      const p = toLocalWindowsPath(linkOrPill.getAttribute('data-uri') || linkOrPill.getAttribute('href'));
       if (p) return p;
     }
-    const cand = (start?.closest?.('code, a, span, p, li, td')?.textContent || '').trim();
-    return normalizePathCandidate(cand);
+
+    const titled = start.closest('[title]');
+    if (titled) {
+      const p = toLocalWindowsPath(titled.getAttribute('title'));
+      if (p) return p;
+    }
+
+    const sel = window.getSelection?.()?.toString();
+    if (sel) {
+      const p = toLocalWindowsPath(sel);
+      if (p) return p;
+    }
+
+    const inlineNode = start.closest('code, a, span');
+    return inlineNode ? toLocalWindowsPath(inlineNode.textContent) : '';
   };
 
   document.addEventListener('click', (e) => {
