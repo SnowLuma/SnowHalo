@@ -1,14 +1,14 @@
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Microsoft.Win32;
 
 namespace SnowHalo;
 
 internal sealed record ProxyEndpointSettings(
-    bool Enabled = true,
+    bool Enabled = false,
     string Type = "socks5",
-    string Host = "127.0.0.1",
-    int Port = 7890);
+    string Host = "",
+    int Port = 0);
 
 internal sealed record TimeoutSettings(
     int Connect = 5000,
@@ -59,20 +59,13 @@ internal sealed class ProxyConfigStore(string dataDirectory)
     public SnowHaloProxyConfig Read()
     {
         var loaded = LocalFiles.ReadJson<SnowHaloProxyConfig>(ProxyConfigPath, JsonOptions);
-        if (loaded is null)
-        {
-            var initial = SnowHaloProxyConfig.CreateDefault();
-            if (TryDetectSystemProxy() is { } sys)
-            {
-                initial = initial with
-                {
-                    Proxy = initial.Proxy with { Enabled = true, Type = sys.Type, Host = sys.Host, Port = sys.Port }
-                };
-            }
-            Save(initial);
-            return initial;
-        }
-        return Normalize(loaded);
+        if (loaded is not null) return Normalize(loaded);
+
+        var initial = SnowHaloProxyConfig.CreateDefault();
+        if (TryDetectSystemProxy() is { } sys)
+            initial = initial with { Proxy = new(true, sys.Type, sys.Host, sys.Port) };
+        Save(initial);
+        return initial;
     }
 
     public SnowHaloProxyConfig Save(SnowHaloProxyConfig config)
@@ -91,51 +84,92 @@ internal sealed class ProxyConfigStore(string dataDirectory)
 
     public static (string Type, string Host, int Port)? TryDetectSystemProxy()
     {
-        try
+        if (WinHttpGetIEProxyConfigForCurrentUser(out var ie))
         {
-            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
-            if (key is null) return null;
-            var enabled = key.GetValue("ProxyEnable") as int?;
-            if (enabled != 1) return null;
-            if (key.GetValue("ProxyServer") is not string server || string.IsNullOrWhiteSpace(server)) return null;
-
-            string entry = server.Split(';', StringSplitOptions.RemoveEmptyEntries)
-                .FirstOrDefault(s => s.StartsWith("socks=", StringComparison.OrdinalIgnoreCase))
-                ?? server.Split(';', StringSplitOptions.RemoveEmptyEntries)
-                .FirstOrDefault(s => s.StartsWith("https=", StringComparison.OrdinalIgnoreCase))
-                ?? server.Split(';', StringSplitOptions.RemoveEmptyEntries).First();
-
-            string type = "http";
-            if (entry.StartsWith("socks=", StringComparison.OrdinalIgnoreCase))
-            {
-                type = "socks5";
-                entry = entry["socks=".Length..];
-            }
-            else if (entry.Contains('='))
-            {
-                entry = entry[(entry.IndexOf('=') + 1)..];
-            }
-            if (Uri.TryCreate(entry.Contains("://") ? entry : $"{type}://{entry}", UriKind.Absolute, out var uri) && uri.Port > 0)
-            {
-                return (uri.Scheme.StartsWith("socks", StringComparison.OrdinalIgnoreCase) ? "socks5" : "http", uri.Host, uri.Port);
-            }
+            var raw = Marshal.PtrToStringUni(ie.lpszProxy);
+            FreeWinHttpPtrs(ie.lpszAutoConfigUrl, ie.lpszProxy, ie.lpszProxyBypass);
+            if (ParseWinHttpProxyList(raw) is { } ieProxy) return ieProxy;
         }
-        catch { }
+
+        if (WinHttpGetDefaultProxyConfiguration(out var def))
+        {
+            var raw = def.dwAccessType == 3 ? Marshal.PtrToStringUni(def.lpszProxy) : null;
+            FreeWinHttpPtrs(def.lpszProxy, def.lpszProxyBypass);
+            if (ParseWinHttpProxyList(raw) is { } defProxy) return defProxy;
+        }
+
         return null;
+    }
+
+    private static (string Type, string Host, int Port)? ParseWinHttpProxyList(string? server)
+    {
+        if (string.IsNullOrWhiteSpace(server)) return null;
+        var parts = server.Split([';', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var entry = parts.FirstOrDefault(s => s.StartsWith("socks=", StringComparison.OrdinalIgnoreCase))
+            ?? parts.FirstOrDefault(s => s.StartsWith("https=", StringComparison.OrdinalIgnoreCase))
+            ?? parts.FirstOrDefault();
+        if (entry is null) return null;
+
+        var eq = entry.IndexOf('=');
+        var defType = eq > 0 && entry[..eq].Equals("socks", StringComparison.OrdinalIgnoreCase) ? "socks5" : "http";
+        return TryParseProxy(eq >= 0 ? entry[(eq + 1)..] : entry, defType);
+    }
+
+    private static void FreeWinHttpPtrs(params IntPtr[] ptrs)
+    {
+        foreach (var ptr in ptrs)
+            if (ptr != IntPtr.Zero) GlobalFree(ptr);
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WINHTTP_CURRENT_USER_IE_PROXY_CONFIG
+    {
+        public int fAutoDetect;
+        public IntPtr lpszAutoConfigUrl;
+        public IntPtr lpszProxy;
+        public IntPtr lpszProxyBypass;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WINHTTP_PROXY_INFO
+    {
+        public uint dwAccessType;
+        public IntPtr lpszProxy;
+        public IntPtr lpszProxyBypass;
+    }
+
+    [DllImport("winhttp.dll", SetLastError = true)]
+    private static extern bool WinHttpGetIEProxyConfigForCurrentUser(out WINHTTP_CURRENT_USER_IE_PROXY_CONFIG pProxyConfig);
+
+    [DllImport("winhttp.dll", SetLastError = true)]
+    private static extern bool WinHttpGetDefaultProxyConfiguration(out WINHTTP_PROXY_INFO pProxyInfo);
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GlobalFree(IntPtr hMem);
+
+    private static (string Type, string Host, int Port)? TryParseProxy(string? raw, string defaultType)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var text = raw.Trim().TrimEnd('/');
+        var candidate = text.Contains("://", StringComparison.Ordinal) ? text : $"{defaultType}://{text}";
+        if (!Uri.TryCreate(candidate, UriKind.Absolute, out var uri) || string.IsNullOrWhiteSpace(uri.Host) || uri.Port is <= 0 or > 65535)
+            return null;
+        return (uri.Scheme.StartsWith("socks", StringComparison.OrdinalIgnoreCase) ? "socks5" : "http", uri.Host.Trim('[', ']'), uri.Port);
     }
 
     private static SnowHaloProxyConfig Normalize(SnowHaloProxyConfig cfg)
     {
         var p = cfg.Proxy ?? new ProxyEndpointSettings();
         var type = p.Type?.Trim().ToLowerInvariant() == "http" ? "http" : "socks5";
-        var host = string.IsNullOrWhiteSpace(p.Host) ? "127.0.0.1" : p.Host.Trim();
-        var port = p.Port is > 0 and <= 65535 ? p.Port : 7890;
+        var host = p.Host?.Trim() ?? "";
+        var port = p.Port is > 0 and <= 65535 ? p.Port : 0;
+        var enabled = p.Enabled && host.Length > 0 && port > 0;
 
         var timeout = cfg.Timeout ?? new TimeoutSettings();
         var rules = cfg.ProxyRules ?? new ProxyRulesSettings();
         return cfg with
         {
-            Proxy = p with { Type = type, Host = host, Port = port },
+            Proxy = p with { Enabled = enabled, Type = type, Host = host, Port = port },
             Timeout = new TimeoutSettings(
                 Math.Clamp(timeout.Connect, 500, 60000),
                 Math.Clamp(timeout.Send, 500, 60000),

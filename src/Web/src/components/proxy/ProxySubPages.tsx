@@ -94,9 +94,10 @@ export function ProxyConfigSubPage({ kind, config, busy, onBack, onSave, onDetec
                 type="number"
                 min={1}
                 max={65535}
-                value={draft.proxy.port}
+                value={draft.proxy.port || ''}
+                placeholder="端口"
                 onChange={(e) =>
-                  setDraft({ ...draft, proxy: { ...draft.proxy, port: Number(e.currentTarget.value) || 7890 } })
+                  setDraft({ ...draft, proxy: { ...draft.proxy, port: Number(e.currentTarget.value) || 0 } })
                 }
               />
             </div>

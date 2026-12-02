@@ -66,7 +66,7 @@ export function NetworkPage({
         <DrillRow
           label="服务器地址"
           mono
-          summary={`${cfg.proxy.type.toUpperCase()} · ${cfg.proxy.host}:${cfg.proxy.port}`}
+          summary={cfg.proxy.host && cfg.proxy.port > 0 ? `${cfg.proxy.type.toUpperCase()} · ${cfg.proxy.host}:${cfg.proxy.port}` : '未配置'}
           onClick={() => onOpenSub('proxy-server')}
         />
 

@@ -13,8 +13,8 @@ namespace SnowHalo {
 struct ProxyConfig {
     bool enabled = false;
     std::string type = "socks5";
-    std::string host = "127.0.0.1";
-    uint16_t port = 7890;
+    std::string host;
+    uint16_t port = 0;
 
     int connectTimeoutMs = 5000;
     int sendTimeoutMs = 5000;
