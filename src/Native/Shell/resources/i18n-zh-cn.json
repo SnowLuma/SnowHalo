@@ -1453,7 +1453,8 @@
     "Unpin Project": "取消置顶项目",
     "Pin Workspace": "置顶工作区",
     "Unpin Workspace": "取消置顶工作区",
-    "Workspace Settings": "工作区设置"
+    "Workspace Settings": "工作区设置",
+    "Waiting on background work": "正在等待后台任务"
   },
   "patterns": [
     [
