@@ -44,6 +44,7 @@ export interface ExtensionSettings {
   markdown_context_menu: boolean;
   context_display: boolean;
   hide_voice_buttons?: boolean;
+  chinese_localization?: boolean;
 }
 
 export interface SnowHaloProxyConfig {

@@ -27,7 +27,8 @@ internal sealed record ProxyRulesSettings(
 internal sealed record ExtensionSettings(
     [property: JsonPropertyName("markdown_context_menu")] bool MarkdownContextMenu = true,
     [property: JsonPropertyName("context_display")] bool ContextDisplay = true,
-    [property: JsonPropertyName("hide_voice_buttons")] bool HideVoiceButtons = true);
+    [property: JsonPropertyName("hide_voice_buttons")] bool HideVoiceButtons = true,
+    [property: JsonPropertyName("chinese_localization")] bool ChineseLocalization = false);
 
 internal sealed record SnowHaloProxyConfig(
     ProxyEndpointSettings Proxy,

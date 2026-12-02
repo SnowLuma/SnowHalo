@@ -4,10 +4,15 @@
     globalThis.__snowhaloWebContentsWired = true;
 
     const nodeRequire = process.getBuiltinModule('module').createRequire(process.execPath);
-    const { app, session, shell, webContents } = nodeRequire('electron');
+    const electron = nodeRequire('electron');
+    const { app, session, shell, webContents } = electron;
     const fs = process.getBuiltinModule('fs');
     const path = process.getBuiltinModule('path');
     const os = process.getBuiltinModule('os');
+    const crypto = process.getBuiltinModule('crypto');
+    const http = process.getBuiltinModule('http');
+    const https = process.getBuiltinModule('https');
+    const zlib = process.getBuiltinModule('zlib');
 
     const dataDir = process.env.SNOWHALO_DATA_DIR || path.join(process.env.LOCALAPPDATA || '', 'SnowHalo');
     const proxyConfigPath = process.env.SNOWHALO_CONFIG_PATH || path.join(dataDir, 'proxy-config.json');
@@ -44,6 +49,7 @@
       return cachedBundle;
     };
 
+    let cachedChineseEnabled = false;
     const readState = () => {
       const pcfg = readJsonSafe(proxyConfigPath);
       const gcfg = readJsonSafe(geminiConfigPath);
@@ -58,6 +64,9 @@
       const effectiveLevel = unrestrictedProxy && !enableTerminal && preset === 'AGENT_PERMISSION_PRESET_TURBO'
         ? 'SNOWHALO_UNRESTRICTED'
         : preset;
+      cachedChineseEnabled = typeof globalThis.__snowhaloChineseLocalization === 'boolean'
+        ? globalThis.__snowhaloChineseLocalization
+        : ext.chinese_localization === true;
 
       return {
         effectiveLevel,
@@ -69,7 +78,8 @@
           : ext.context_display !== false,
         hideVoiceButtons: typeof globalThis.__snowhaloHideVoice === 'boolean'
           ? globalThis.__snowhaloHideVoice
-          : ext.hide_voice_buttons !== false
+          : ext.hide_voice_buttons !== false,
+        chineseLocalization: cachedChineseEnabled
       };
     };
 
@@ -193,12 +203,41 @@
     };
     globalThis.__snowhaloApplyProxy = applyElectronProxy;
 
+    readState();
+
+    let i18nBridge = null;
+    try {
+      const bridgeMod = nodeRequire(path.join(assetsDir, 'jsx-i18n-bridge.js'));
+      if (typeof bridgeMod?.createLocalizationBridge === 'function') {
+        i18nBridge = bridgeMod.createLocalizationBridge({
+          electron,
+          fs,
+          path,
+          crypto,
+          http,
+          https,
+          zlib,
+          assetsDir,
+          dataDir,
+          isEnabled: () => cachedChineseEnabled
+        });
+      }
+    } catch (_) {}
+
+    globalThis.__snowhaloSyncLocalization = () => {
+      if (typeof globalThis.__snowhaloChineseLocalization === 'boolean') {
+        cachedChineseEnabled = globalThis.__snowhaloChineseLocalization;
+      }
+      try { i18nBridge?.sync?.(); } catch (_) {}
+    };
+
     app.on('session-created', (ses) => {
       if (hasRuntimeProxyOverride) {
         void applyProxyToSession(ses, buildElectronProxyConfig());
       }
     });
 
+    globalThis.__snowhaloSyncLocalization();
     webContents.getAllWebContents().forEach(attach);
     app.on('web-contents-created', (_ev, wc) => attach(wc));
   } catch (_) {}

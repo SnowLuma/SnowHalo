@@ -41,7 +41,8 @@ void ReloadConfig(bool syncWebContents = true) {
         SnowHalo::WebContentsHook::SyncConfig(
             loaded.markdownContextMenu,
             loaded.contextDisplay,
-            loaded.hideVoiceButtons);
+            loaded.hideVoiceButtons,
+            loaded.chineseLocalization);
     }
 }
 
@@ -118,7 +119,8 @@ void Discover() {
     SnowHalo::WebContentsHook::SyncConfig(
         g_config.markdownContextMenu,
         g_config.contextDisplay,
-        g_config.hideVoiceButtons);
+        g_config.hideVoiceButtons,
+        g_config.chineseLocalization);
     SnowHalo::WebContentsHook::Install(g_mainWindow, g_sink);
     SignalShellChangedEvent();
 }
@@ -126,7 +128,8 @@ void Discover() {
 void CALLBACK OnWindow(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG object, LONG child, DWORD, DWORD) {
     if (!hwnd || object != OBJID_WINDOW || child != CHILDID_SELF) return;
     if (hwnd != g_mainWindow) {
-        if (event == EVENT_OBJECT_SHOW && GetAncestor(hwnd, GA_ROOT) == hwnd &&
+        if ((event == EVENT_OBJECT_CREATE || event == EVENT_OBJECT_SHOW) &&
+            GetAncestor(hwnd, GA_ROOT) == hwnd &&
             (!g_mainWindow || !IsWindowVisible(g_mainWindow))) {
             Discover();
         }
@@ -184,7 +187,7 @@ DWORD WINAPI ShellThread(LPVOID) {
                                  0, 0, 0, 0, nullptr, nullptr, g_selfModule, nullptr);
         if (g_sink) {
             DWORD pid = GetCurrentProcessId();
-            g_objectHook = SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_SHOW,
+            g_objectHook = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW,
                                            nullptr, OnWindow, pid, 0, WINEVENT_OUTOFCONTEXT);
             Discover();
             if (HANDLE ready = OpenEventW(EVENT_MODIFY_STATE, FALSE, L"Local\\SnowHalo.Ready")) {

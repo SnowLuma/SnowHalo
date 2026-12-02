@@ -85,7 +85,8 @@
     effectiveLevel: 'SNOWHALO_UNRESTRICTED',
     markdownMenu: true,
     contextDisplay: true,
-    hideVoiceButtons: true
+    hideVoiceButtons: true,
+    chineseLocalization: false
   };
   let csrfToken = '';
   let lastCascadeId = '';
@@ -711,6 +712,9 @@
     if (!next || typeof next !== 'object') return;
     shState = { ...shState, ...next };
     window.__snowhaloMarkdownMenu = shState.markdownMenu !== false;
+    if (typeof shState.chineseLocalization === 'boolean') {
+      globalThis.__shI18nEnabled = shState.chineseLocalization;
+    }
     document.documentElement.classList.toggle('sh-hide-voice', shState.hideVoiceButtons !== false);
     syncFetchHook();
     renderAllButtons();

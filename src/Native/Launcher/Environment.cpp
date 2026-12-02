@@ -67,6 +67,7 @@ LaunchOptions BuildOptions(const fs::path& configOverride) {
     options.dataDir = dataDir;
     options.configPath = proxyConfigPath.wstring();
     options.unrestrictedSandbox = cfg.unrestrictedSandbox;
+    options.chineseLocalization = cfg.chineseLocalization;
     if (cfg.enabled && !cfg.host.empty() && cfg.port > 0) {
         std::wstring hostW = SnowHalo::Utf8ToWide(cfg.host);
         if (hostW.find(L':') != std::wstring::npos && hostW.front() != L'[') {

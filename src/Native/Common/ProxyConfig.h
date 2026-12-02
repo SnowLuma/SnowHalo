@@ -26,6 +26,7 @@ struct ProxyConfig {
     bool markdownContextMenu = true;
     bool contextDisplay = true;
     bool hideVoiceButtons = true;
+    bool chineseLocalization = false;
 };
 
 inline std::wstring Utf8ToWide(const std::string& s) {
@@ -109,6 +110,7 @@ inline ProxyConfig LoadProxyConfig(const std::wstring& path = GetDefaultProxyCon
         cfg.markdownContextMenu = ext->Bool("markdown_context_menu", cfg.markdownContextMenu);
         cfg.contextDisplay = ext->Bool("context_display", cfg.contextDisplay);
         cfg.hideVoiceButtons = ext->Bool("hide_voice_buttons", cfg.hideVoiceButtons);
+        cfg.chineseLocalization = ext->Bool("chinese_localization", cfg.chineseLocalization);
     }
     return cfg;
 }

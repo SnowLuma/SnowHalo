@@ -73,6 +73,9 @@ DWORD LaunchClient(const LaunchOptions& options, DWORD& pid) {
     if (options.unrestrictedSandbox) {
         command += L" --no-sandbox --disable-features=NetworkServiceSandbox";
     }
+    if (options.chineseLocalization) {
+        command += L" --lang=zh-CN";
+    }
     if (!options.proxyServer.empty()) {
         command += L" --proxy-server=" + Quote(options.proxyServer);
         if (!options.proxyBypassList.empty()) {

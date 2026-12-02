@@ -8,6 +8,7 @@ struct LaunchOptions {
     std::wstring dataDir;
     std::wstring configPath;
     bool unrestrictedSandbox = true;
+    bool chineseLocalization = false;
     std::wstring proxyServer;
     std::wstring proxyBypassList;
 };
