@@ -45,7 +45,6 @@ export function ExtensionsPage({
         />
         <SwitchRow
           label="界面汉化（JSX 实验性）"
-          hint="通过 AST 注入 React JSX 工厂汉化客户端界面，开启后新开或刷新页面生效"
           checked={ext.chinese_localization === true}
           disabled={!!busy}
           onChange={(chinese_localization) => updateExt({ chinese_localization })}

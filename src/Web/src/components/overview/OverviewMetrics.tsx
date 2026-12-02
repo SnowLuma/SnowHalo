@@ -47,15 +47,15 @@ export function OverviewMetrics({ state, diag, onNavigateTab }: Props) {
       : null;
   const quotaRingPct = avgQuota ?? (liveAccount.signedIn ? 100 : 0);
 
-  const geminiModelVals = models
-    .filter((m) => m.displayName.toLowerCase().includes('gemini') || m.modelId.toLowerCase().includes('gemini'))
-    .map((m) => m.remainingPercent);
-  const claudeModelVals = models
-    .filter((m) => m.displayName.toLowerCase().includes('claude') || m.modelId.toLowerCase().includes('claude'))
-    .map((m) => m.remainingPercent);
+  const familyModelAvg = (keyword: string) => {
+    const vals = models
+      .filter((m) => m.displayName.toLowerCase().includes(keyword) || m.modelId.toLowerCase().includes(keyword))
+      .map((m) => m.remainingPercent);
+    return vals.length ? avgOf(vals, 0) : liveAccount.signedIn ? 100 : 0;
+  };
 
-  const geminiAvg = poolEffective('gemini') ?? (geminiModelVals.length ? avgOf(geminiModelVals, 0) : liveAccount.signedIn ? 100 : 0);
-  const claudeAvg = poolEffective('claude') ?? (claudeModelVals.length ? avgOf(claudeModelVals, 0) : liveAccount.signedIn ? 100 : 0);
+  const geminiAvg = poolEffective('gemini') ?? familyModelAvg('gemini');
+  const claudeAvg = poolEffective('claude') ?? familyModelAvg('claude');
 
   // Card 1: Network Trace Hops + Cache
   const proxyActive = proxyConfig.proxy.enabled;

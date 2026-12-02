@@ -109,7 +109,8 @@ export function OverviewPage({
                 {[
                   proxyConfig.extensions?.markdown_context_menu !== false,
                   proxyConfig.extensions?.context_display !== false,
-                  proxyConfig.extensions?.hide_voice_buttons !== false
+                  proxyConfig.extensions?.hide_voice_buttons !== false,
+                  proxyConfig.extensions?.chinese_localization === true
                 ].filter(Boolean).length} 项已启用
               </button>
             </dd>

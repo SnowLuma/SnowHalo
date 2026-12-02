@@ -4,7 +4,7 @@ interface Props {
   quota: AccountQuotaSnapshot;
 }
 
-function formatResetTime(iso: string | null): { text: string; title: string } | null {
+function formatResetTime(iso: string | null, withSuffix = false): { text: string; title: string } | null {
   if (!iso) return null;
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return null;
@@ -17,10 +17,9 @@ function formatResetTime(iso: string | null): { text: string; title: string } | 
   const days = Math.floor(totalMins / 1440);
   const hours = Math.floor((totalMins % 1440) / 60);
   const mins = totalMins % 60;
+  const body = days > 0 ? `${days}天${hours}小时后` : hours > 0 ? `${hours}小时${mins}分后` : `${Math.max(1, mins)}分钟后`;
 
-  if (days > 0) return { text: `${days}天${hours}小时后`, title: fullTitle };
-  if (hours > 0) return { text: `${hours}小时${mins}分后`, title: fullTitle };
-  return { text: `${Math.max(1, mins)}分钟后`, title: fullTitle };
+  return { text: withSuffix ? `${body}重置` : body, title: fullTitle };
 }
 
 function classifyFamily(m: ModelQuotaInfo): 'gemini' | 'claude' | 'other' {
@@ -75,7 +74,7 @@ export function QuotaBars({ quota }: Props) {
 
         if (pool.buckets.length === 1) {
           const b = pool.buckets[0];
-          const reset = formatResetTime(b.resetTime);
+          const reset = formatResetTime(b.resetTime, true);
           const pct = Math.max(0, Math.min(100, b.remainingPercent));
           const label = b.label && b.label !== '共享配额' ? `${cleanTitle} · ${b.label}` : cleanTitle;
           return (
@@ -85,7 +84,7 @@ export function QuotaBars({ quota }: Props) {
                 <span className="quota-label-right">
                   {reset && (
                     <span className="quota-reset" title={`重置时间：${reset.title}`}>
-                      {reset.text}重置
+                      {reset.text}
                     </span>
                   )}
                   <strong className="mono">{pct}%</strong>

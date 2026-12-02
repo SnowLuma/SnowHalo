@@ -217,6 +217,13 @@ void RelayBidirectional(SOCKET a, SOCKET b) {
     }
 }
 
+void CloseWith502(SOCKET client, SOCKET upstream = INVALID_SOCKET) {
+    static constexpr char kErr502[] = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n";
+    SendAll(client, kErr502, sizeof(kErr502) - 1);
+    if (upstream != INVALID_SOCKET) closesocket(upstream);
+    closesocket(client);
+}
+
 void HandleClient(SOCKET client) {
     SetSocketTimeouts(client, g_config);
 
@@ -261,9 +268,7 @@ void HandleClient(SOCKET client) {
 
     SOCKET upstream = ConnectTcp(g_config.host, static_cast<uint16_t>(g_config.port), g_config);
     if (upstream == INVALID_SOCKET) {
-        static constexpr char kErr502[] = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n";
-        SendAll(client, kErr502, sizeof(kErr502) - 1);
-        closesocket(client);
+        CloseWith502(client);
         return;
     }
 
@@ -278,17 +283,11 @@ void HandleClient(SOCKET client) {
             return;
         }
         if (!HandshakeHttpUpstream(upstream, host + ":" + std::to_string(port))) {
-            static constexpr char kErr502[] = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n";
-            SendAll(client, kErr502, sizeof(kErr502) - 1);
-            closesocket(upstream);
-            closesocket(client);
+            CloseWith502(client, upstream);
             return;
         }
     } else if (!HandshakeSocks5(upstream, host, port)) {
-        static constexpr char kErr502[] = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n";
-        SendAll(client, kErr502, sizeof(kErr502) - 1);
-        closesocket(upstream);
-        closesocket(client);
+        CloseWith502(client, upstream);
         return;
     }
 

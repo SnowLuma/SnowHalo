@@ -260,6 +260,6 @@
   if (typeof module === 'object' && module.exports) {
     module.exports = { createTranslator, installJsxHook };
   } else if (globalThis.__SH_I18N_DICT__) {
-    installJsxHook(globalThis.__SH_I18N_DICT__, globalThis.__SH_I18N_ENABLED__ !== false);
+    installJsxHook(globalThis.__SH_I18N_DICT__, true);
   }
 })();

@@ -42,10 +42,14 @@ bool ShouldInjectChild(const std::string& exeLower) {
 
 constexpr wchar_t kIsolatedMarkerKey[] = L"SNOWHALO_LS_ISOLATED_PROXY";
 
-bool IsIsolatedProxyVarName(const std::wstring& entry) {
+std::wstring EnvEntryKey(const std::wstring& entry) {
     auto eq = entry.find(L'=');
-    if (eq == std::wstring::npos || eq == 0) return false;
-    std::wstring key = entry.substr(0, eq);
+    return (eq == std::wstring::npos || eq == 0) ? std::wstring() : entry.substr(0, eq);
+}
+
+bool IsIsolatedProxyVarName(const std::wstring& entry) {
+    std::wstring key = EnvEntryKey(entry);
+    if (key.empty()) return false;
     return _wcsicmp(key.c_str(), L"HTTP_PROXY") == 0 ||
            _wcsicmp(key.c_str(), L"HTTPS_PROXY") == 0 ||
            _wcsicmp(key.c_str(), L"ALL_PROXY") == 0 ||
@@ -54,9 +58,20 @@ bool IsIsolatedProxyVarName(const std::wstring& entry) {
 }
 
 bool IsIsolatedMarkerEntry(const std::wstring& entry) {
-    auto eq = entry.find(L'=');
-    if (eq == std::wstring::npos || eq == 0) return false;
-    return _wcsicmp(entry.substr(0, eq).c_str(), kIsolatedMarkerKey) == 0;
+    std::wstring key = EnvEntryKey(entry);
+    return !key.empty() && _wcsicmp(key.c_str(), kIsolatedMarkerKey) == 0;
+}
+
+void FinalizeEnvBlock(const std::vector<std::wstring>& entries, std::vector<wchar_t>& envStorage,
+                      LPVOID& passEnv, DWORD& callFlags) {
+    envStorage.clear();
+    for (const auto& item : entries) {
+        envStorage.insert(envStorage.end(), item.begin(), item.end());
+        envStorage.push_back(L'\0');
+    }
+    envStorage.push_back(L'\0');
+    passEnv = envStorage.data();
+    callFlags |= CREATE_UNICODE_ENVIRONMENT;
 }
 
 void ReadEnvEntries(LPVOID env, bool isUnicode, std::vector<std::wstring>& entries) {
@@ -127,22 +142,9 @@ void PrepareChildEnvironment(const std::string& exeLower, LPVOID passedEnv, bool
         filtered.push_back(std::wstring(kIsolatedMarkerKey) + L"=1");
 
         std::sort(filtered.begin(), filtered.end(), [](const std::wstring& a, const std::wstring& b) {
-            auto ea = a.find(L'=');
-            auto eb = b.find(L'=');
-            std::wstring ka = ea == std::wstring::npos ? a : a.substr(0, ea);
-            std::wstring kb = eb == std::wstring::npos ? b : b.substr(0, eb);
-            return _wcsicmp(ka.c_str(), kb.c_str()) < 0;
+            return _wcsicmp(EnvEntryKey(a).c_str(), EnvEntryKey(b).c_str()) < 0;
         });
-
-        envStorage.clear();
-        for (const auto& item : filtered) {
-            envStorage.insert(envStorage.end(), item.begin(), item.end());
-            envStorage.push_back(L'\0');
-        }
-        envStorage.push_back(L'\0');
-
-        passEnv = envStorage.data();
-        callFlags |= CREATE_UNICODE_ENVIRONMENT;
+        FinalizeEnvBlock(filtered, envStorage, passEnv, callFlags);
         return;
     }
 
@@ -150,19 +152,14 @@ void PrepareChildEnvironment(const std::string& exeLower, LPVOID passedEnv, bool
 
     std::vector<std::wstring> entries;
     ReadEnvEntries(passedEnv, isUnicode, entries);
-    bool hasMarker = std::any_of(entries.begin(), entries.end(), IsIsolatedMarkerEntry);
-    if (!hasMarker) return;
+    if (!std::any_of(entries.begin(), entries.end(), IsIsolatedMarkerEntry)) return;
 
-    envStorage.clear();
-    for (const auto& item : entries) {
-        if (IsIsolatedProxyVarName(item)) continue;
-        envStorage.insert(envStorage.end(), item.begin(), item.end());
-        envStorage.push_back(L'\0');
+    std::vector<std::wstring> stripped;
+    stripped.reserve(entries.size());
+    for (auto& item : entries) {
+        if (!IsIsolatedProxyVarName(item)) stripped.push_back(std::move(item));
     }
-    envStorage.push_back(L'\0');
-
-    passEnv = envStorage.data();
-    callFlags |= CREATE_UNICODE_ENVIRONMENT;
+    FinalizeEnvBlock(stripped, envStorage, passEnv, callFlags);
 }
 
 bool InjectIntoChild(HANDLE process, HANDLE thread) {

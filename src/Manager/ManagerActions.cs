@@ -184,16 +184,24 @@ internal sealed class ManagerActions(
 
     private async Task<object> StateAsync()
     {
-        var proxyConfig = await Task.Run(() => proxyStore.Read());
-        await Task.Run(() => accountManager.EnsureLiveAccountCaptured());
-        var live = await Task.Run(() => accountManager.ReadLiveAccount());
-        var accounts = await Task.Run(() => accountManager.ListAccounts());
-        var sandbox = await Task.Run(() => sandboxManager.GetStatus());
-        var running = await runtime.RefreshAsync();
+        var proxyTask = Task.Run(() => proxyStore.Read());
+        var accountTask = Task.Run(() =>
+        {
+            accountManager.EnsureLiveAccountCaptured();
+            return (Live: accountManager.ReadLiveAccount(), List: accountManager.ListAccounts());
+        });
+        var sandboxTask = Task.Run(() => sandboxManager.GetStatus());
+        var runtimeTask = runtime.RefreshAsync();
+        var traceTask = Task.Run(() => ProxyDiagnostics.ReadCachedTrace(dataDirectory));
+        var analyticsTask = Task.Run(SandboxManager.ReadTimeAnalytics);
+
+        await Task.WhenAll(proxyTask, accountTask, sandboxTask, runtimeTask, traceTask, analyticsTask);
+
+        var proxyConfig = await proxyTask;
+        var (live, accounts) = await accountTask;
+        var running = await runtimeTask;
         var clientExecutable = Preferences.AntigravityExecutable ?? runtime.LastExecutable;
         var shortcut = await Task.Run(() => _shortcuts.Inspect(proxyStore.ProxyConfigPath, clientExecutable));
-        var networkTrace = await Task.Run(() => ProxyDiagnostics.ReadCachedTrace(dataDirectory));
-        var timeAnalytics = await Task.Run(SandboxManager.ReadTimeAnalytics);
 
         return new
         {
@@ -204,9 +212,9 @@ internal sealed class ManagerActions(
             proxyConfig,
             liveAccount = live,
             accounts,
-            sandbox,
-            networkTrace,
-            timeAnalytics,
+            sandbox = await sandboxTask,
+            networkTrace = await traceTask,
+            timeAnalytics = await analyticsTask,
             preferences = Preferences,
             autoStartEnabled = AutoStart.IsEnabled(),
             backdropAvailable = backdropAttached()
@@ -256,13 +264,8 @@ internal sealed class ManagerActions(
         Directory.CreateDirectory(bgDir);
         var ext = Path.GetExtension(picker.FileName).ToLowerInvariant();
         var fileName = $"bg-{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}{ext}";
-        var target = Path.Combine(bgDir, fileName);
-        File.Copy(picker.FileName, target, overwrite: true);
-        if (!string.IsNullOrEmpty(Preferences.CustomBackground))
-        {
-            var old = Path.Combine(bgDir, Preferences.CustomBackground);
-            if (File.Exists(old)) try { File.Delete(old); } catch { }
-        }
+        File.Copy(picker.FileName, Path.Combine(bgDir, fileName), overwrite: true);
+        DeleteCustomBackground(Preferences.CustomBackground);
         var next = Preferences with { CustomBackground = fileName };
         SavePreferences(next);
         return next;
@@ -270,14 +273,17 @@ internal sealed class ManagerActions(
 
     private Preferences ResetBackground()
     {
-        if (!string.IsNullOrEmpty(Preferences.CustomBackground))
-        {
-            var old = Path.Combine(dataDirectory, "backgrounds", Preferences.CustomBackground);
-            if (File.Exists(old)) try { File.Delete(old); } catch { }
-        }
+        DeleteCustomBackground(Preferences.CustomBackground);
         var next = Preferences with { CustomBackground = null };
         SavePreferences(next);
         return next;
+    }
+
+    private void DeleteCustomBackground(string? fileName)
+    {
+        if (string.IsNullOrEmpty(fileName)) return;
+        var old = Path.Combine(dataDirectory, "backgrounds", fileName);
+        if (File.Exists(old)) try { File.Delete(old); } catch { }
     }
 
     private object SetAutoStart(AutoStartRequest request)

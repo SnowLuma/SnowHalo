@@ -66,7 +66,7 @@ internal static class ProxyDiagnostics
             handler.Proxy = new WebProxy($"{scheme}://{proxy.Host}:{proxy.Port}");
         }
         var client = new HttpClient(handler) { Timeout = TimeSpan.FromMilliseconds(timeoutMs) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd(userAgent ?? "SnowHalo/1.0");
+        client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", userAgent ?? "SnowHalo/1.0");
         return client;
     }
 

@@ -34,11 +34,8 @@
     return def ? `${csp}; script-src${def[1]} ${origin}` : csp;
   }
 
-  function buildBrowserPrelude(coreSrc, dictJsonText, enabled) {
-    return `;if(!globalThis.__shI18nJsxHooked){` +
-      `globalThis.__SH_I18N_ENABLED__=${enabled ? 'true' : 'false'};` +
-      `globalThis.__SH_I18N_DICT__=${dictJsonText};` +
-      `${coreSrc}}\n`;
+  function buildBrowserPrelude(coreSrc, dictJsonText) {
+    return `;if(!globalThis.__shI18nJsxHooked){globalThis.__SH_I18N_DICT__=${dictJsonText};${coreSrc}}\n`;
   }
 
   function fetchLoopbackText(http, https, zlib, targetUrl) {
@@ -78,7 +75,6 @@
     const dictPath = path.join(assetsDir, 'i18n-zh-cn.json');
     const patcherPath = path.join(assetsDir, 'jsx-ast-patcher.cjs');
     const cacheDir = path.join(dataDir, 'i18n-cache');
-    const coreMod = fs.existsSync(corePath) ? require(corePath) : null;
 
     let cachedCoreSrc = '';
     let cachedPrelude = '';
@@ -88,16 +84,14 @@
 
     const ensureResources = () => {
       try {
-        if (!cachedCoreSrc && fs.existsSync(corePath)) {
-          cachedCoreSrc = fs.readFileSync(corePath, 'utf8');
-        }
-        if (!fs.existsSync(dictPath)) return;
+        if (!fs.existsSync(corePath) || !fs.existsSync(dictPath)) return;
+        if (!cachedCoreSrc) cachedCoreSrc = fs.readFileSync(corePath, 'utf8');
         const st = fs.statSync(dictPath);
         if (st.mtimeMs === dictMtimeMs) return;
         dictMtimeMs = st.mtimeMs;
         const dictText = fs.readFileSync(dictPath, 'utf8');
-        cachedTranslator = coreMod?.createTranslator ? coreMod.createTranslator(JSON.parse(dictText)) : null;
-        cachedPrelude = (cachedCoreSrc && dictText) ? buildBrowserPrelude(cachedCoreSrc, dictText, true) : '';
+        cachedTranslator = require(corePath).createTranslator(JSON.parse(dictText));
+        cachedPrelude = buildBrowserPrelude(cachedCoreSrc, dictText);
       } catch (_) {}
     };
 
