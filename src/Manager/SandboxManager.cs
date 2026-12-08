@@ -89,10 +89,10 @@ internal sealed class SandboxManager
         var us = root["userSettings"] as JsonObject;
 
         bool terminalSandbox = us?["enableTerminalSandbox"] is JsonValue tv && tv.TryGetValue<bool>(out var tb) ? tb : true;
-        string preset = GetStr(us, "permissionPreset") ?? "AGENT_PERMISSION_PRESET_DEFAULT";
-        string autoExec = GetStr(us, "autoExecutionPolicy") ?? "CASCADE_COMMANDS_AUTO_EXECUTION_AUTO";
-        string review = GetStr(us, "artifactReviewMode") ?? "ARTIFACT_REVIEW_MODE_AUTO";
-        string browserJs = GetStr(us, "browserJsExecutionPolicy") ?? "BROWSER_JS_EXECUTION_POLICY_MODEL_DECIDES";
+        string preset = LocalFiles.ReadJsonString(us, "permissionPreset") ?? "AGENT_PERMISSION_PRESET_DEFAULT";
+        string autoExec = LocalFiles.ReadJsonString(us, "autoExecutionPolicy") ?? "CASCADE_COMMANDS_AUTO_EXECUTION_AUTO";
+        string review = LocalFiles.ReadJsonString(us, "artifactReviewMode") ?? "ARTIFACT_REVIEW_MODE_AUTO";
+        string browserJs = LocalFiles.ReadJsonString(us, "browserJsExecutionPolicy") ?? "BROWSER_JS_EXECUTION_POLICY_MODEL_DECIDES";
 
         var grants = us?["globalPermissionGrants"] as JsonObject;
         var allow = ReadStringArray(grants?["allow"] as JsonArray);
@@ -172,9 +172,6 @@ internal sealed class SandboxManager
         }
         return list;
     }
-
-    private static string? GetStr(JsonObject? obj, string key) =>
-        LocalFiles.ReadJsonString(obj, key);
 
     private static string ValidateEnum(string? value, string[] allowed, string fallback) =>
         !string.IsNullOrWhiteSpace(value) && allowed.Contains(value, StringComparer.Ordinal) ? value : fallback;

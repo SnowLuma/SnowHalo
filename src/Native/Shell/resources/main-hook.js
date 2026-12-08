@@ -132,8 +132,7 @@
       switch (cmd?.action) {
         case 'sync': pushState(wc); break;
         case 'set-sandbox': applySandboxPreset(cmd); break;
-        case 'reveal':
-        case 'open-explorer': revealPath(cmd.path); break;
+        case 'reveal': revealPath(cmd.path); break;
       }
     };
 
@@ -144,13 +143,15 @@
 
       const inject = () => {
         if (wc.isDestroyed() || !isInjectableUrl(wc.getURL?.())) return;
+        i18nBridge?.attachWebContents?.(wc);
         const bundle = loadPageBundle();
         if (!bundle) return;
         wc.executeJavaScript(bundle, true).then(() => pushState(wc)).catch(() => {});
       };
 
       wc.on('did-finish-load', inject);
-      wc.on('console-message', (_ev, _level, msg) => {
+      wc.on('console-message', (...args) => {
+        const msg = typeof args[0]?.message === 'string' ? args[0].message : args[2];
         if (typeof msg !== 'string' || !msg.startsWith(CMD_PREFIX)) return;
         try {
           handleCommand(wc, JSON.parse(msg.slice(CMD_PREFIX.length)));

@@ -168,6 +168,8 @@ h1, h2, h3, p { margin: 0; }
   font-size: 12px;
 }
 .notice, .toast.is-error { border-color: #a86d7c74; background: #f6e2e69e; color: #7b3042; }
+.notice.is-info { border-color: var(--edge); background: #e2ecef94; color: var(--text); }
+.notice-actions { display: inline-flex; align-items: center; gap: 6px; flex: none; }
 .notice {
   display: flex;
   align-items: center;

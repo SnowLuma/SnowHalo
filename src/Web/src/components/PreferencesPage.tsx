@@ -11,11 +11,13 @@ interface Props {
   available: boolean;
   update: UpdateRelease | null | undefined;
   updatePercent: number;
+  downloaded: boolean;
   busy: string | null;
   back(): void;
   changeClient(action: 'pick-antigravity-path' | 'reset-antigravity-path'): void;
   changeAutoStart(enabled: boolean): void;
   changeRestartOnSwitch(enabled: boolean): void;
+  changeAutoCheckUpdates(enabled: boolean): void;
   changeAppearance(value: Appearance): Promise<void>;
   changeBackground(action: 'pick-background' | 'reset-background'): void;
   checkUpdate(): void;
@@ -32,11 +34,13 @@ export function PreferencesPage({
   available,
   update,
   updatePercent,
+  downloaded,
   busy,
   back,
   changeClient,
   changeAutoStart,
   changeRestartOnSwitch,
+  changeAutoCheckUpdates,
   changeAppearance,
   changeBackground,
   checkUpdate,
@@ -151,6 +155,17 @@ export function PreferencesPage({
       <section className="preference-section">
         <h2>软件更新</h2>
         <div className="preference-options">
+          <label className="preference-row">
+            <span>启动时自动检查更新</span>
+            <input
+              className="switch"
+              type="checkbox"
+              role="switch"
+              disabled={!!busy}
+              checked={preferences.autoCheckUpdates}
+              onChange={(e) => changeAutoCheckUpdates(e.currentTarget.checked)}
+            />
+          </label>
           <div className="preference-row">
             <span>SnowHalo v{app.version} · {app.installed ? '安装版' : '便携版'}</span>
             <div className="client-actions">
@@ -163,15 +178,17 @@ export function PreferencesPage({
               <div className="preference-row">
                 <span>
                   新版本 {update.version} · {(update.size / 1024 / 1024).toFixed(1)} MB
-                  {update.signatureVerified ? ' · 公钥已验签' : ''}
-                  {update.checkSource ? ` · ${update.checkSource}` : ''}
                 </span>
                 <div className="client-actions">
                   <button disabled={!!busy} onClick={probeUpdateMirrors}>
                     {busy === 'probe-update-mirrors' ? '正在测速…' : '重新测速'}
                   </button>
                   <button disabled={!!busy || !canDownload} onClick={() => downloadUpdate(selectedMirrorId)}>
-                    {busy === 'download-update' ? `正在下载 ${updatePercent}%` : '下载并打开'}
+                    {busy === 'download-update'
+                      ? `正在下载 ${updatePercent}%`
+                      : app.installed
+                        ? '关闭并安装'
+                        : downloaded ? '重启并更新' : '下载并重启'}
                   </button>
                 </div>
               </div>
@@ -180,10 +197,9 @@ export function PreferencesPage({
                   <p className="preference-note">
                     {(() => {
                       const verifiedCount = update.mirrors.filter((m) => m.verified).length;
-                      const rec = update.mirrors.find((m) => m.recommended);
-                      return verifiedCount > 0 && rec
-                        ? `已测速验证 ${verifiedCount}/${update.mirrors.length} 个镜像源，已自动优选「${rec.name}」（可切换其他已验证镜像）`
-                        : '暂未探测到通过验证的可用镜像源，请检查网络或代理后点击“重新测速”';
+                      return verifiedCount > 0
+                        ? `已验证 ${verifiedCount}/${update.mirrors.length} 个镜像`
+                        : '暂无可用镜像，请检查网络或代理后重试';
                     })()}
                   </p>
                   <div className="mirror-list" role="radiogroup" aria-label="更新镜像源">

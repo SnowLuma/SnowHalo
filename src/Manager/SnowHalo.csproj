@@ -4,7 +4,7 @@
     <TargetFramework>net9.0-windows10.0.19041.0</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
     <UseWPF>false</UseWPF>
-    <Version>1.5.0</Version>
+    <Version>1.5.1</Version>
     <RepositoryUrl>https://github.com/SnowLuma/SnowHalo</RepositoryUrl>
     <InstallerId>8E4B7C19-5A2D-4F6B-9E31-7D2C8A1F4B90</InstallerId>
     <ReleasePublicKey>MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEF4uRVKTGs3/hMklwMs7PPbfxKMdGRoqtuppWIGXPjOxq3FFe1rRmco1EdLnv5nJox1W4yd92lFtuQbrNixu/vQ==</ReleasePublicKey>
@@ -38,6 +38,7 @@
       <Content Include="@(_ShellAsset)" Link="resources\%(_ShellAsset.RecursiveDir)%(_ShellAsset.Filename)%(_ShellAsset.Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
       <Content Include="..\..\build\native-$(NativeArchitecture)\$(Configuration)\SnowHaloLauncher.exe" Link="SnowHaloLauncher.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
       <Content Include="..\..\build\native-$(NativeArchitecture)\$(Configuration)\SnowHaloShell.dll" Link="SnowHaloShell.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+      <EmbeddedResource Include="..\..\build\native-$(NativeArchitecture)\$(Configuration)\update.exe" LogicalName="SnowHalo.update.exe" />
     </ItemGroup>
   </Target>
   <Target Name="WriteInstallerMetadata" AfterTargets="Publish">

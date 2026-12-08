@@ -85,8 +85,8 @@ internal sealed class AccountManager(string dataDirectory)
 
         if (!string.IsNullOrWhiteSpace(raw) && JsonNode.Parse(raw) is JsonObject credObj)
         {
-            email = GetStr(credObj, "id_token_email") ?? GetStr(credObj, "email");
-            method = GetStr(credObj, "auth_method") ?? GetStr(credObj, "type");
+            email = LocalFiles.ReadJsonString(credObj, "id_token_email") ?? LocalFiles.ReadJsonString(credObj, "email");
+            method = LocalFiles.ReadJsonString(credObj, "auth_method") ?? LocalFiles.ReadJsonString(credObj, "type");
             hasRefresh = !string.IsNullOrWhiteSpace(OAuthClient.ExtractTokens(credObj).RefreshToken);
         }
 
@@ -121,7 +121,7 @@ internal sealed class AccountManager(string dataDirectory)
         try
         {
             if (JsonNode.Parse(raw) is not JsonObject credObj) return;
-            var email = GetStr(credObj, "id_token_email") ?? GetStr(credObj, "email") ?? ReadEmailFromAppStorage();
+            var email = LocalFiles.ReadJsonString(credObj, "id_token_email") ?? LocalFiles.ReadJsonString(credObj, "email") ?? ReadEmailFromAppStorage();
             if (string.IsNullOrWhiteSpace(email)) return;
 
             var accounts = ReadAccounts();
@@ -155,7 +155,7 @@ internal sealed class AccountManager(string dataDirectory)
         try { root = JsonNode.Parse(jsonInput) as JsonObject ?? throw new UserError("JSON 根节点必须是对象。"); }
         catch (JsonException) { throw new UserError("JSON 格式无效，请检查后重试。"); }
 
-        var email = GetStr(root, "id_token_email") ?? GetStr(root, "email");
+        var email = LocalFiles.ReadJsonString(root, "id_token_email") ?? LocalFiles.ReadJsonString(root, "email");
         if (string.IsNullOrWhiteSpace(email))
             throw new UserError("导入的凭证缺少邮箱字段（id_token_email 或 email）。");
 
@@ -167,7 +167,7 @@ internal sealed class AccountManager(string dataDirectory)
         {
             ["access_token"] = tokens.AccessToken ?? "",
             ["refresh_token"] = tokens.RefreshToken ?? "",
-            ["token_type"] = GetStr(root, "token_type") ?? "Bearer",
+            ["token_type"] = LocalFiles.ReadJsonString(root, "token_type") ?? "Bearer",
             ["expiry"] = (tokens.Expiry ?? DateTimeOffset.UtcNow.AddHours(1)).ToString("O"),
             ["client_id"] = tokens.ClientId,
             ["client_secret"] = tokens.ClientSecret
@@ -176,9 +176,9 @@ internal sealed class AccountManager(string dataDirectory)
         var normalized = new JsonObject
         {
             ["token"] = tokenObj.DeepClone(),
-            ["auth_method"] = GetStr(root, "auth_method") ?? GetStr(root, "type") ?? "oauth",
+            ["auth_method"] = LocalFiles.ReadJsonString(root, "auth_method") ?? LocalFiles.ReadJsonString(root, "type") ?? "oauth",
             ["id_token_email"] = email,
-            ["writer_id"] = GetStr(root, "writer_id") ?? Guid.NewGuid().ToString("D")
+            ["writer_id"] = LocalFiles.ReadJsonString(root, "writer_id") ?? Guid.NewGuid().ToString("D")
         };
         return SaveFromRawJson(normalized.ToJsonString(), customLabel);
     }
@@ -342,14 +342,14 @@ internal sealed class AccountManager(string dataDirectory)
 
         string tier = "Standard";
         if (root.TryGetProperty("paidTier", out var pt) && pt.ValueKind == JsonValueKind.Object)
-            tier = TryGetStr(pt, "name") ?? TryGetStr(pt, "id") ?? "Paid";
+            tier = LocalFiles.ReadJsonString(pt, "name") ?? LocalFiles.ReadJsonString(pt, "id") ?? "Paid";
         else if (root.TryGetProperty("currentTier", out var ct) && ct.ValueKind == JsonValueKind.Object)
-            tier = TryGetStr(ct, "name") ?? TryGetStr(ct, "id") ?? "Free";
+            tier = LocalFiles.ReadJsonString(ct, "name") ?? LocalFiles.ReadJsonString(ct, "id") ?? "Free";
 
         string? projectId = null;
         if (root.TryGetProperty("cloudaicompanionProject", out var proj))
             projectId = proj.ValueKind == JsonValueKind.String ? proj.GetString()
-                : proj.ValueKind == JsonValueKind.Object ? TryGetStr(proj, "id") : null;
+                : proj.ValueKind == JsonValueKind.Object ? LocalFiles.ReadJsonString(proj, "id") : null;
 
         bool eligible = !(root.TryGetProperty("ineligibleTiers", out var inel)
             && inel.ValueKind == JsonValueKind.Array
@@ -384,14 +384,14 @@ internal sealed class AccountManager(string dataDirectory)
             var val = prop.Value;
             if (!val.TryGetProperty("quotaInfo", out var qi) || qi.ValueKind != JsonValueKind.Object) continue;
 
-            var disp = TryGetStr(val, "displayName")?.Trim();
+            var disp = LocalFiles.ReadJsonString(val, "displayName")?.Trim();
             if (string.IsNullOrWhiteSpace(disp))
             {
                 disp = HumanizeModelId(prop.Name);
                 if (string.IsNullOrWhiteSpace(disp)) continue;
             }
 
-            var reset = TryGetStr(qi, "resetTime");
+            var reset = LocalFiles.ReadJsonString(qi, "resetTime");
             double rem = ParseRemainingPercent(qi, reset);
 
             if (!byDisplayName.TryGetValue(disp, out var existing) || rem < existing.RemainingPercent)
@@ -446,16 +446,16 @@ internal sealed class AccountManager(string dataDirectory)
             if (!grp.TryGetProperty("buckets", out var bucketsEl) || bucketsEl.ValueKind != JsonValueKind.Array)
                 continue;
 
-            var rawTitle = TryGetStr(grp, "displayName") ?? "";
-            var rawDesc = TryGetStr(grp, "description") ?? "";
+            var rawTitle = LocalFiles.ReadJsonString(grp, "displayName") ?? "";
+            var rawDesc = LocalFiles.ReadJsonString(grp, "description") ?? "";
             var rawBuckets = new List<(string Id, string Window, string Label, double Rem, string? Reset)>();
 
             foreach (var b in bucketsEl.EnumerateArray())
             {
-                var bId = TryGetStr(b, "bucketId") ?? "";
-                var window = (TryGetStr(b, "window") ?? "").Trim().ToLowerInvariant();
-                var bDisp = TryGetStr(b, "displayName") ?? bId;
-                var reset = TryGetStr(b, "resetTime");
+                var bId = LocalFiles.ReadJsonString(b, "bucketId") ?? "";
+                var window = (LocalFiles.ReadJsonString(b, "window") ?? "").Trim().ToLowerInvariant();
+                var bDisp = LocalFiles.ReadJsonString(b, "displayName") ?? bId;
+                var reset = LocalFiles.ReadJsonString(b, "resetTime");
                 double rem = ParseRemainingPercent(b, reset);
                 string label = window switch
                 {
@@ -640,10 +640,10 @@ internal sealed class AccountManager(string dataDirectory)
     private AccountSummaryView SaveFromRawJson(string rawJson, string? customLabel)
     {
         var credObj = JsonNode.Parse(rawJson) as JsonObject ?? throw new UserError("凭据 JSON 格式无效。");
-        var email = GetStr(credObj, "id_token_email") ?? GetStr(credObj, "email")
+        var email = LocalFiles.ReadJsonString(credObj, "id_token_email") ?? LocalFiles.ReadJsonString(credObj, "email")
             ?? ReadLiveAccount().Email
             ?? throw new UserError("凭据中未包含邮箱信息。");
-        var method = GetStr(credObj, "auth_method") ?? GetStr(credObj, "type") ?? "oauth";
+        var method = LocalFiles.ReadJsonString(credObj, "auth_method") ?? LocalFiles.ReadJsonString(credObj, "type") ?? "oauth";
         var installId = File.Exists(InstallationIdPath) ? LocalFiles.ReadText(InstallationIdPath).Trim() : null;
 
         var accounts = ReadAccounts();
@@ -676,7 +676,7 @@ internal sealed class AccountManager(string dataDirectory)
         try
         {
             using var doc = JsonDocument.Parse(LocalFiles.ReadText(AppStoragePath));
-            return TryGetStr(doc.RootElement, "agy.onboarding.lastLoginUsername");
+            return LocalFiles.ReadJsonString(doc.RootElement, "agy.onboarding.lastLoginUsername");
         }
         catch { return null; }
     }
@@ -700,10 +700,4 @@ internal sealed class AccountManager(string dataDirectory)
 
     private void WriteAccounts(List<StoredAccountRecord> accounts) =>
         LocalFiles.WriteText(AccountsPath, JsonSerializer.Serialize(accounts, JsonOptions));
-
-    private static string? TryGetStr(JsonElement el, string key) =>
-        LocalFiles.ReadJsonString(el, key);
-
-    private static string? GetStr(JsonObject? obj, string key) =>
-        LocalFiles.ReadJsonString(obj, key);
 }

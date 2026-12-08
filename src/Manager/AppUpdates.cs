@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -19,9 +20,9 @@ internal sealed class AppUpdates(
     string? releasePublicKeyBase64 = null)
 {
     private const int ProbeSampleBytes = 256 * 1024;
-    private const int ProbeTimeoutMs = 5000;
-    private const int ProbeConcurrency = 10;
-    private const int MetadataTimeoutMs = 8000;
+    private const int ProbeTimeoutMs = 4000;
+    private const int ProbeConcurrency = 16;
+    private const int MetadataTimeoutMs = 6000;
     private const string ExpectedAlgorithm = "ECDSA-P256-SHA256";
 
     private static string Metadata(string key) => typeof(AppUpdates).Assembly
@@ -40,6 +41,8 @@ internal sealed class AppUpdates(
     private readonly Func<ProxyEndpointSettings>? _getProxy = getProxy;
     private readonly string _mirrorsFilePath = mirrorsFilePath ?? Path.Combine(AppContext.BaseDirectory, "update-mirrors.json");
     private readonly string _releasePublicKeyBase64 = releasePublicKeyBase64 ?? Metadata("ReleasePublicKey");
+    private readonly object _checkSync = new();
+    private Task<Release?>? _inFlightCheck;
     private Release? _available;
 
     public static string CurrentVersion { get; } = typeof(AppUpdates).Assembly
@@ -65,11 +68,9 @@ internal sealed class AppUpdates(
     internal sealed record MirrorProbeResult(
         string Id,
         string Name,
-        bool Available,
         bool Verified,
         long LatencyMs,
         long SpeedBytesPerSec,
-        string Status,
         string Message,
         bool Recommended);
 
@@ -89,12 +90,32 @@ internal sealed class AppUpdates(
         string Url,
         long Size,
         string Digest,
-        string CheckSource,
         bool SignatureVerified,
         string? RecommendedMirrorId = null,
         IReadOnlyList<MirrorProbeResult>? Mirrors = null);
 
     internal sealed record DownloadResult(string Path, string MirrorId, string MirrorName);
+
+    internal sealed record ApplyResult(string Mode, string Path);
+
+    public static void CleanupStaleFiles(string? updatesDirectory = null, string? appDirectory = null)
+    {
+        var dir = appDirectory ?? AppContext.BaseDirectory;
+        try
+        {
+            foreach (var old in Directory.EnumerateFiles(dir, "*.old.*", SearchOption.AllDirectories))
+            {
+                try { File.Delete(old); } catch { }
+            }
+        }
+        catch { }
+
+        if (!string.IsNullOrEmpty(updatesDirectory))
+        {
+            var staleUpdater = Path.Combine(updatesDirectory, "update.exe");
+            if (File.Exists(staleUpdater)) try { File.Delete(staleUpdater); } catch { }
+        }
+    }
 
     private IReadOnlyList<MirrorSource> LoadConfiguredMirrors()
     {
@@ -155,7 +176,20 @@ internal sealed class AppUpdates(
         };
     }
 
-    public async Task<Release?> CheckAsync()
+    public Task<Release?> CheckAsync()
+    {
+        lock (_checkSync)
+        {
+            if (_inFlightCheck is { IsCompleted: false } existing)
+                return existing;
+
+            var task = CheckCoreAsync();
+            _inFlightCheck = task;
+            return task;
+        }
+    }
+
+    private async Task<Release?> CheckCoreAsync()
     {
         _available = null;
         var apiUrl = $"https://api.github.com/repos{Repository.AbsolutePath}releases/latest";
@@ -278,7 +312,6 @@ internal sealed class AppUpdates(
                 candidate.Url,
                 manifestSize,
                 manifestSha256.ToLowerInvariant(),
-                candidate.Source.Name,
                 SignatureVerified: true);
         }
         catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
@@ -388,18 +421,18 @@ internal sealed class AppUpdates(
             var latencyMs = Math.Max(1, connectSw.ElapsedMilliseconds);
 
             if (resp.StatusCode != HttpStatusCode.OK && resp.StatusCode != HttpStatusCode.PartialContent)
-                return ProbeFail(source, latencyMs, "error", $"HTTP {(int)resp.StatusCode}");
+                return ProbeFail(source, latencyMs, $"HTTP {(int)resp.StatusCode}");
 
             var mediaType = resp.Content.Headers.ContentType?.MediaType ?? "";
             if (!IsBinaryContentType(mediaType))
-                return ProbeFail(source, latencyMs, "invalid", $"响应类型异常 ({mediaType})");
+                return ProbeFail(source, latencyMs, $"响应类型异常 ({mediaType})");
 
             long? reportedSize = resp.StatusCode == HttpStatusCode.PartialContent
                 ? resp.Content.Headers.ContentRange?.Length
                 : resp.Content.Headers.ContentLength;
 
             if (reportedSize != release.Size)
-                return ProbeFail(source, latencyMs, "invalid", "文件大小未通过校验");
+                return ProbeFail(source, latencyMs, "文件大小未通过校验");
 
             var expectedSample = (int)Math.Min(ProbeSampleBytes, release.Size);
             var sample = new byte[expectedSample];
@@ -416,29 +449,29 @@ internal sealed class AppUpdates(
             transferSw.Stop();
 
             if (totalRead < expectedSample)
-                return ProbeFail(source, latencyMs, "invalid", "响应提前中断");
+                return ProbeFail(source, latencyMs, "响应提前中断");
 
             if (!HasExactFileSignature(release.FileName, sample.AsSpan(0, totalRead)))
-                return ProbeFail(source, latencyMs, "invalid", "文件签名校验失败");
+                return ProbeFail(source, latencyMs, "文件签名校验失败");
 
             var transferSeconds = Math.Max(transferSw.Elapsed.TotalSeconds, 0.001);
             var speed = (long)(totalRead / transferSeconds);
             return new MirrorProbeResult(
-                source.Id, source.Name, true, true, latencyMs, speed,
-                "ok", $"{latencyMs} ms · {FormatSpeed(speed)}", false);
+                source.Id, source.Name, true, latencyMs, speed,
+                $"{latencyMs} ms · {FormatSpeed(speed)}", false);
         }
         catch (OperationCanceledException)
         {
-            return ProbeFail(source, connectSw.ElapsedMilliseconds, "error", "测速超时");
+            return ProbeFail(source, connectSw.ElapsedMilliseconds, "测速超时");
         }
         catch (Exception ex)
         {
-            return ProbeFail(source, connectSw.ElapsedMilliseconds, "error", ShortError(ex));
+            return ProbeFail(source, connectSw.ElapsedMilliseconds, ShortError(ex));
         }
     }
 
-    private static MirrorProbeResult ProbeFail(MirrorSource source, long latencyMs, string status, string message) =>
-        new(source.Id, source.Name, false, false, latencyMs, 0, status, message, false);
+    private static MirrorProbeResult ProbeFail(MirrorSource source, long latencyMs, string message) =>
+        new(source.Id, source.Name, false, latencyMs, 0, message, false);
 
     private sealed record FetchOutcome(bool Succeeded, ReleaseCandidate? Candidate, bool NotFound, bool RateLimited, bool Cancelled, Exception? Error);
 
@@ -574,6 +607,12 @@ internal sealed class AppUpdates(
 
         Directory.CreateDirectory(directory);
         var destination = Path.Combine(directory, release.FileName);
+        if (await IsVerifiedLocalFileAsync(destination, release))
+        {
+            progress.Report(100);
+            return new DownloadResult(destination, source.Id, source.Name);
+        }
+
         var temporary = destination + ".download";
 
         var (http, disposeAfterUse) = AcquireClient(source.Channel, _getProxy?.Invoke());
@@ -587,6 +626,96 @@ internal sealed class AppUpdates(
         {
             if (disposeAfterUse) http.Dispose();
             TryDelete(temporary);
+        }
+    }
+
+    public async Task<ApplyResult> ApplyAsync(string updatesDirectory, string? targetDirectory = null, bool? installedOverride = null)
+    {
+        var release = _available ?? throw new UserError("请先检查并下载更新。");
+        if (!release.SignatureVerified)
+            throw new UserError("更新尚未通过内置公钥验签，拒绝安装。");
+
+        var packagePath = Path.Combine(updatesDirectory, release.FileName);
+        if (!await IsVerifiedLocalFileAsync(packagePath, release))
+            throw new UserError("更新包未找到或校验未通过，请重新下载。");
+
+        bool installed = installedOverride ?? Installed;
+        if (installed)
+        {
+            Process.Start(new ProcessStartInfo(packagePath) { UseShellExecute = true })?.Dispose();
+            return new ApplyResult("installer", packagePath);
+        }
+
+        var targetDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(targetDirectory ?? AppContext.BaseDirectory));
+        var stageDir = Path.Combine(updatesDirectory, $"stage-{release.Version}");
+        if (Directory.Exists(stageDir)) Directory.Delete(stageDir, recursive: true);
+        Directory.CreateDirectory(stageDir);
+
+        ExtractZipSafely(packagePath, stageDir);
+
+        var exeName = $"{Program.AppName}.exe";
+        if (!File.Exists(Path.Combine(stageDir, exeName)))
+            throw new UserError("便携更新包缺少主程序文件，已中止更新。");
+
+        var updaterExe = Path.Combine(updatesDirectory, "update.exe");
+        ExtractEmbeddedUpdater(updaterExe);
+
+        var psi = new ProcessStartInfo(updaterExe)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WorkingDirectory = updatesDirectory
+        };
+        psi.ArgumentList.Add("--pid");
+        psi.ArgumentList.Add(Environment.ProcessId.ToString());
+        psi.ArgumentList.Add("--stage");
+        psi.ArgumentList.Add(stageDir);
+        psi.ArgumentList.Add("--target");
+        psi.ArgumentList.Add(targetDir);
+        psi.ArgumentList.Add("--zip");
+        psi.ArgumentList.Add(packagePath);
+
+        Process.Start(psi)?.Dispose();
+        return new ApplyResult("portable", packagePath);
+    }
+
+    private static void ExtractEmbeddedUpdater(string destinationPath)
+    {
+        using var stream = typeof(AppUpdates).Assembly.GetManifestResourceStream("SnowHalo.update.exe")
+            ?? throw new UserError("缺少内置更新组件 update.exe。");
+        using var file = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None);
+        stream.CopyTo(file);
+    }
+
+    private static async Task<bool> IsVerifiedLocalFileAsync(string path, Release release)
+    {
+        if (!File.Exists(path)) return false;
+        var info = new FileInfo(path);
+        if (info.Length != release.Size) return false;
+        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, FileOptions.Asynchronous);
+        var hash = await SHA256.HashDataAsync(stream);
+        return Convert.ToHexString(hash).Equals(release.Digest, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static void ExtractZipSafely(string zipPath, string destinationDir)
+    {
+        var fullDest = Path.GetFullPath(destinationDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            + Path.DirectorySeparatorChar;
+        using var archive = ZipFile.OpenRead(zipPath);
+        foreach (var entry in archive.Entries)
+        {
+            var entryPath = Path.GetFullPath(Path.Combine(fullDest, entry.FullName));
+            if (!entryPath.StartsWith(fullDest, StringComparison.OrdinalIgnoreCase))
+                throw new UserError("便携更新包包含非法路径，已拒绝解压。");
+
+            if (string.IsNullOrEmpty(entry.Name))
+            {
+                Directory.CreateDirectory(entryPath);
+                continue;
+            }
+
+            Directory.CreateDirectory(Path.GetDirectoryName(entryPath)!);
+            entry.ExtractToFile(entryPath, overwrite: true);
         }
     }
 

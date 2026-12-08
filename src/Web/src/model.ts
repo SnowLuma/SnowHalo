@@ -140,11 +140,9 @@ export interface SandboxStatus {
 export interface UpdateMirrorProbe {
   id: string;
   name: string;
-  available: boolean;
   verified: boolean;
   latencyMs: number;
   speedBytesPerSec: number;
-  status: string;
   message: string;
   recommended: boolean;
 }
@@ -155,7 +153,6 @@ export interface UpdateRelease {
   url: string;
   size: number;
   digest: string;
-  checkSource?: string;
   signatureVerified?: boolean;
   recommendedMirrorId?: string | null;
   mirrors?: UpdateMirrorProbe[] | null;
@@ -167,6 +164,11 @@ export interface UpdateDownloadResult {
   mirrorName: string;
 }
 
+export interface UpdateApplyResult {
+  mode: 'installer' | 'portable';
+  path: string;
+}
+
 export interface Preferences {
   transparentBackground: boolean;
   backgroundTransparency: number;
@@ -175,6 +177,7 @@ export interface Preferences {
   shortcutPrompted: boolean;
   restartOnSwitch: boolean;
   customBackground: string | null;
+  autoCheckUpdates: boolean;
 }
 
 export interface ShortcutStatus {

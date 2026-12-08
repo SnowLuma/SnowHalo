@@ -27,3 +27,8 @@ add_executable(SnowHaloLauncher WIN32
 )
 target_include_directories(SnowHaloLauncher PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(SnowHaloLauncher PRIVATE user32 shell32 ole32 windowsapp shlwapi advapi32)
+
+add_executable(update WIN32
+    Updater/Main.cpp
+)
+target_link_libraries(update PRIVATE user32 shell32)

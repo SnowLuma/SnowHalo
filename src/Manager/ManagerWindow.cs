@@ -30,8 +30,9 @@ internal sealed partial class ManagerWindow : Form
         var sandbox = new SandboxManager();
         _runtime = new DesktopRuntime(this, () => _actions?.Preferences.AntigravityExecutable);
         _runtime.StartObserving();
+        AppUpdates.CleanupStaleFiles(Path.Combine(_dataDirectory, "Updates"));
         _actions = new ManagerActions(_dataDirectory, proxyStore, accounts, sandbox, _runtime, this,
-            () => _backdrop.Attached, ApplyAppearance,
+            () => _backdrop.Attached, ApplyAppearance, ExitManager,
             new Progress<int>(percent => Reply(new { type = "update-progress", percent })));
         _runtime.Changed += status => Reply(new { type = "running", running = status });
 

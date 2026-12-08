@@ -156,17 +156,17 @@ internal static class ProxyDiagnostics
             var r = doc.RootElement;
             if (!r.TryGetProperty("success", out var okProp) || okProp.ValueKind != JsonValueKind.False)
             {
-                var ip = TryStr(r, "ip");
-                var city = TryStr(r, "city");
-                var region = TryStr(r, "region");
-                var country = TryStr(r, "country_code");
+                var ip = (LocalFiles.ReadJsonString(r, "ip") ?? "");
+                var city = (LocalFiles.ReadJsonString(r, "city") ?? "");
+                var region = (LocalFiles.ReadJsonString(r, "region") ?? "");
+                var country = (LocalFiles.ReadJsonString(r, "country_code") ?? "");
                 string asn = "", orgName = "";
                 if (r.TryGetProperty("connection", out var conn) && conn.ValueKind == JsonValueKind.Object)
                 {
                     if (conn.TryGetProperty("asn", out var asnEl) && asnEl.TryGetInt32(out int asnNum) && asnNum > 0)
                         asn = $"AS{asnNum}";
-                    orgName = TryStr(conn, "org");
-                    if (string.IsNullOrWhiteSpace(orgName)) orgName = TryStr(conn, "isp");
+                    orgName = (LocalFiles.ReadJsonString(conn, "org") ?? "");
+                    if (string.IsNullOrWhiteSpace(orgName)) orgName = (LocalFiles.ReadJsonString(conn, "isp") ?? "");
                 }
                 if (!string.IsNullOrEmpty(ip))
                 {
@@ -183,11 +183,11 @@ internal static class ProxyDiagnostics
             var jsonText = await client.GetStringAsync("https://ipinfo.io/json");
             using var doc = JsonDocument.Parse(jsonText);
             var root = doc.RootElement;
-            var ip = TryStr(root, "ip");
-            var city = TryStr(root, "city");
-            var region = TryStr(root, "region");
-            var country = TryStr(root, "country");
-            var org = TryStr(root, "org");
+            var ip = (LocalFiles.ReadJsonString(root, "ip") ?? "");
+            var city = (LocalFiles.ReadJsonString(root, "city") ?? "");
+            var region = (LocalFiles.ReadJsonString(root, "region") ?? "");
+            var country = (LocalFiles.ReadJsonString(root, "country") ?? "");
+            var org = (LocalFiles.ReadJsonString(root, "org") ?? "");
 
             var asn = "";
             var orgName = org;
@@ -289,9 +289,6 @@ internal static class ProxyDiagnostics
             return new LayerCheckResult("inconclusive", "error", ex.Message);
         }
     }
-
-    private static string TryStr(JsonElement root, string key) =>
-        root.TryGetProperty(key, out var p) && p.ValueKind == JsonValueKind.String ? (p.GetString() ?? "") : "";
 
     private static readonly JsonSerializerOptions TraceJsonOptions = new(JsonSerializerDefaults.Web)
     {

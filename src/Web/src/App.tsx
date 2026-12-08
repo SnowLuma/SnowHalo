@@ -25,6 +25,7 @@ import type {
   ShortcutStatus,
   SnowHaloProxyConfig,
   State,
+  UpdateApplyResult,
   UpdateDownloadResult,
   UpdateRelease
 } from './model';
@@ -59,9 +60,12 @@ export function App() {
   const [proxyProbe, setProxyProbe] = useState<ProxyProbeResult | null>(null);
   const [update, setUpdate] = useState<UpdateRelease | null | undefined>(undefined);
   const [updatePercent, setUpdatePercent] = useState(0);
+  const [updateDismissed, setUpdateDismissed] = useState(false);
+  const [downloadedVersion, setDownloadedVersion] = useState<string | null>(null);
 
   const maximizedRef = useRef(false);
   const latestRunning = useRef<Running | null>(null);
+  const autoCheckedRef = useRef(false);
   const routeRef = useRef<HTMLElement>(null);
   const previousDepth = useRef(0);
   const previousPageKey = useRef('main');
@@ -88,7 +92,32 @@ export function App() {
     if (!data.networkTrace || Date.now() - cachedAt > 120_000) {
       refreshTraceInBackground();
     }
+    if (!autoCheckedRef.current) {
+      autoCheckedRef.current = true;
+      if (data.preferences.autoCheckUpdates !== false) {
+        void send<UpdateRelease | null>('check-update')
+          .then((res) => {
+            if (res) {
+              setUpdate(res);
+              setUpdateDismissed(false);
+            }
+          })
+          .catch(() => {});
+      }
+    }
     return data;
+  }
+
+  async function downloadAndApplyUpdate(mirrorId?: string) {
+    await run('download-update', async () => {
+      if (!update) return;
+      if (downloadedVersion !== update.version) {
+        setUpdatePercent(0);
+        await send<UpdateDownloadResult>('download-update', mirrorId ? { mirrorId } : undefined);
+        setDownloadedVersion(update.version);
+      }
+      await send<UpdateApplyResult>('apply-update');
+    });
   }
 
   async function run<T>(name: string, operation: () => Promise<T>): Promise<T | undefined> {
@@ -342,6 +371,39 @@ export function App() {
         </div>
       )}
 
+      {!settingsOpen && !subRoute && update && !updateDismissed && (
+        <div className="notice is-info" role="status">
+          <span>
+            发现新版本 v{update.version}（{(update.size / 1024 / 1024).toFixed(1)} MB）
+          </span>
+          <div className="notice-actions">
+            <ActionButton
+              size="small"
+              variant="primary"
+              disabled={!!busy || !update.signatureVerified || !update.mirrors?.some((m) => m.verified)}
+              onClick={() => void downloadAndApplyUpdate(update.recommendedMirrorId ?? undefined)}
+            >
+              {busy === 'download-update'
+                ? `正在下载 ${updatePercent}%`
+                : state?.app.installed ? '关闭并安装' : '下载并重启'}
+            </ActionButton>
+            <ActionButton
+              size="small"
+              disabled={!!busy}
+              onClick={() => {
+                triggerRef.current = document.activeElement as HTMLElement;
+                setSettingsOpen(true);
+              }}
+            >
+              详情
+            </ActionButton>
+            <ActionButton size="small" disabled={!!busy} onClick={() => setUpdateDismissed(true)}>
+              稍后
+            </ActionButton>
+          </div>
+        </div>
+      )}
+
       <main className="page-route" ref={routeRef}>
         {!state && !loadError && (
           <section className="loading" role="status">
@@ -573,6 +635,7 @@ export function App() {
               available={state.backdropAvailable}
               update={update}
               updatePercent={updatePercent}
+              downloaded={!!update && downloadedVersion === update.version}
               busy={busy}
               back={goBack}
               changeClient={(action) =>
@@ -584,6 +647,12 @@ export function App() {
               changeRestartOnSwitch={(enabled) =>
                 void run('restart-on-switch', async () => {
                   const preferences = await send<Preferences>('set-restart-on-switch', { enabled });
+                  setState((prev) => prev && { ...prev, preferences });
+                })
+              }
+              changeAutoCheckUpdates={(enabled) =>
+                void run('auto-check-updates', async () => {
+                  const preferences = await send<Preferences>('set-auto-check-updates', { enabled });
                   setState((prev) => prev && { ...prev, preferences });
                 })
               }
@@ -599,12 +668,8 @@ export function App() {
                   const res = await send<UpdateRelease | null>('check-update');
                   setUpdate(res);
                   if (res) {
-                    const best = res.mirrors?.find((m) => m.recommended);
-                    setToast({
-                      message: best
-                        ? `发现新版本 ${res.version}，已优选「${best.name}」`
-                        : `发现新版本 ${res.version}`
-                    });
+                    setUpdateDismissed(false);
+                    setToast({ message: `发现新版本 ${res.version}` });
                   } else {
                     setToast({ message: `当前已是最新版本 (v${state.app.version})` });
                   }
@@ -614,20 +679,14 @@ export function App() {
                 void run('probe-update-mirrors', async () => {
                   const res = await send<UpdateRelease>('probe-update-mirrors');
                   setUpdate(res);
-                  const best = res.mirrors?.find((m) => m.recommended);
+                  const hasVerified = !!res.mirrors?.some((m) => m.verified);
                   setToast({
-                    message: best ? `测速完成，已优选「${best.name}」` : '测速完成，暂无可用镜像',
-                    error: !best
+                    message: hasVerified ? '测速完成' : '暂无可用镜像',
+                    error: !hasVerified
                   });
                 })
               }
-              downloadUpdate={(mirrorId) =>
-                void run('download-update', async () => {
-                  setUpdatePercent(0);
-                  const res = await send<UpdateDownloadResult>('download-update', mirrorId ? { mirrorId } : undefined);
-                  setToast({ message: `已通过 ${res.mirrorName} 下载并校验完成` });
-                })
-              }
+              downloadUpdate={(mirrorId) => void downloadAndApplyUpdate(mirrorId)}
               openDataDir={() => void send('open-data-dir')}
             />
           </div>

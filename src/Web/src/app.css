@@ -73,11 +73,6 @@
   scrollbar-width: thin;
   scrollbar-color: #566e7760 transparent;
 }
-.tab-scroll.is-logs {
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
 .tab-panel {
   animation: panelEnter 180ms cubic-bezier(.22, 1, .36, 1);
 }

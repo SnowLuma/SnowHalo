@@ -10,7 +10,8 @@ internal sealed record Preferences(
     bool AutoStartPrompted = false,
     bool ShortcutPrompted = false,
     bool RestartOnSwitch = true,
-    string? CustomBackground = null);
+    string? CustomBackground = null,
+    bool AutoCheckUpdates = true);
 
 internal sealed class ManagerActions(
     string dataDirectory,
@@ -21,6 +22,7 @@ internal sealed class ManagerActions(
     Form owner,
     Func<bool> backdropAttached,
     Action applyAppearance,
+    Action exitManager,
     IProgress<int> updateProgress)
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
@@ -45,9 +47,12 @@ internal sealed class ManagerActions(
                 return await _updates.ProbeMirrorsAsync();
             case "download-update":
                 var mirrorId = LocalFiles.ReadJsonString(request, "mirrorId");
-                var download = await _updates.DownloadAsync(Path.Combine(dataDirectory, "Updates"), updateProgress, mirrorId);
-                Process.Start(new ProcessStartInfo(download.Path) { UseShellExecute = true })?.Dispose();
-                return download;
+                return await _updates.DownloadAsync(Path.Combine(dataDirectory, "Updates"), updateProgress, mirrorId);
+            case "apply-update":
+                var applied = await _updates.ApplyAsync(Path.Combine(dataDirectory, "Updates"));
+                if (owner.IsHandleCreated && !owner.IsDisposed)
+                    owner.BeginInvoke(exitManager);
+                return applied;
             case "oauth-login":
                 _oauthCts?.Cancel();
                 _oauthCts?.Dispose();
@@ -117,6 +122,10 @@ internal sealed class ManagerActions(
             case "set-restart-on-switch":
                 var restartVal = request.TryGetProperty("enabled", out var rv) && rv.ValueKind == JsonValueKind.True;
                 SavePreferences(Preferences with { RestartOnSwitch = restartVal });
+                return Preferences;
+            case "set-auto-check-updates":
+                var autoCheckVal = request.TryGetProperty("enabled", out var acv) && acv.ValueKind == JsonValueKind.True;
+                SavePreferences(Preferences with { AutoCheckUpdates = autoCheckVal });
                 return Preferences;
             case "create-shortcut":
                 var clientExe = Preferences.AntigravityExecutable ?? AntigravityDesktop.FindExecutable();

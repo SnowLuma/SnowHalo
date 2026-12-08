@@ -331,10 +331,39 @@
       });
     };
 
-    const lastReloadTarget = new WeakMap();
+    const syncState = new WeakMap();
+    const clearSyncTimer = (st) => {
+      if (st?.timer) {
+        clearTimeout(st.timer);
+        st.timer = null;
+      }
+    };
+    const scheduleSync = (wc, delayMs) => {
+      let state = syncState.get(wc);
+      if (!state) {
+        state = { reloads: 0, targetState: null, retries: 0, timer: null };
+        syncState.set(wc, state);
+      }
+      clearSyncTimer(state);
+      state.retries += 1;
+      state.timer = setTimeout(() => {
+        state.timer = null;
+        syncWebContents(wc, isEnabled());
+      }, delayMs);
+    };
+
     const syncWebContents = (wc, wantEnabled) => {
-      if (!wc || wc.isDestroyed?.() || wc.isLoadingMainFrame?.()) return;
-      if (!isLoopbackUrl(wc.getURL?.() || '')) return;
+      if (!wc || wc.isDestroyed?.()) return;
+      const url = wc.getURL?.() || '';
+      if (!isLoopbackUrl(url)) return;
+
+      if (wantEnabled && wc.session) attachSession(wc.session);
+
+      if (wc.isLoadingMainFrame?.()) {
+        const state = syncState.get(wc);
+        if (!state || state.retries < 30) scheduleSync(wc, 300);
+        return;
+      }
 
       wc.executeJavaScript(
         `(() => ({
@@ -344,39 +373,66 @@
           hasHashT: /(?:^|[#&])t=/.test(location.hash)
         }))()`,
         true
-      ).then((st) => {
+      ).then(async (st) => {
         if (!st || wc.isDestroyed?.()) return;
         const needsReload = (wantEnabled && !st.hooked) || (!wantEnabled && st.hooked && st.enabled);
+        let state = syncState.get(wc);
         if (!needsReload) {
-          lastReloadTarget.delete(wc);
+          clearSyncTimer(state);
+          syncState.delete(wc);
           return;
         }
-        if (wantEnabled && st.hasHashT) {
-          setTimeout(() => syncWebContents(wc, isEnabled()), 1200);
+        if (!state) {
+          state = { reloads: 0, targetState: null, retries: 0, timer: null };
+          syncState.set(wc, state);
+        }
+        if (wantEnabled && (st.hasHashT || !st.hasToken)) {
+          if (state.retries < 30) scheduleSync(wc, st.hasHashT ? 1000 : 500);
           return;
         }
+
         const targetState = wantEnabled ? 'on' : 'off';
-        if (st.hasToken && !st.hasHashT && lastReloadTarget.get(wc) !== targetState) {
-          lastReloadTarget.set(wc, targetState);
-          wc.reloadIgnoringCache();
+        if (state.targetState !== targetState) {
+          state.targetState = targetState;
+          state.reloads = 0;
         }
+        if (state.reloads >= 2) return;
+
+        if (wantEnabled && serverPort <= 0) {
+          const port = await ensureServer();
+          if (port <= 0 || wc.isDestroyed?.() || !isEnabled()) return;
+        }
+
+        clearSyncTimer(state);
+        state.reloads += 1;
+        state.retries = 0;
+        wc.reloadIgnoringCache();
       }).catch(() => {});
     };
 
+    const attachWebContents = (wc) => {
+      if (!wc || wc.isDestroyed?.() || !isEnabled()) return;
+      if (isLoopbackUrl(wc.getURL?.() || '') && wc.session) {
+        attachSession(wc.session);
+      }
+      syncWebContents(wc, isEnabled());
+    };
+
     const sync = () => {
-      if (!isEnabled()) {
+      const enabled = isEnabled();
+      if (!enabled) {
         for (const wc of electron.webContents.getAllWebContents()) syncWebContents(wc, false);
         return;
       }
+      attachSession(electron.session?.defaultSession);
+      installElectronHooks();
       void ensureServer().then((port) => {
-        if (port <= 0) return;
-        attachSession(electron.session?.defaultSession);
-        installElectronHooks();
-        for (const wc of electron.webContents.getAllWebContents()) syncWebContents(wc, true);
+        if (port <= 0 || !isEnabled()) return;
+        for (const wc of electron.webContents.getAllWebContents()) attachWebContents(wc);
       });
     };
 
-    return { sync };
+    return { sync, attachWebContents };
   }
 
   module.exports = { createLocalizationBridge, buildBrowserPrelude };

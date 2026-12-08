@@ -41,12 +41,12 @@ internal static class OAuthClient
     public static OAuthTokenPair ExtractTokens(JsonObject root)
     {
         var tok = root["token"] as JsonObject;
-        var access = GetStr(tok, "access_token") ?? GetStr(root, "access_token");
-        var refresh = GetStr(tok, "refresh_token") ?? GetStr(root, "refresh_token");
-        var clientId = GetStr(tok, "client_id") ?? GetStr(root, "client_id") ?? DefaultClientId;
-        var clientSecret = GetStr(tok, "client_secret") ?? GetStr(root, "client_secret") ?? DefaultClientSecret;
+        var access = LocalFiles.ReadJsonString(tok, "access_token") ?? LocalFiles.ReadJsonString(root, "access_token");
+        var refresh = LocalFiles.ReadJsonString(tok, "refresh_token") ?? LocalFiles.ReadJsonString(root, "refresh_token");
+        var clientId = LocalFiles.ReadJsonString(tok, "client_id") ?? LocalFiles.ReadJsonString(root, "client_id") ?? DefaultClientId;
+        var clientSecret = LocalFiles.ReadJsonString(tok, "client_secret") ?? LocalFiles.ReadJsonString(root, "client_secret") ?? DefaultClientSecret;
 
-        var rawExpiry = GetStr(tok, "expiry") ?? GetStr(root, "expiry") ?? GetStr(root, "expired");
+        var rawExpiry = LocalFiles.ReadJsonString(tok, "expiry") ?? LocalFiles.ReadJsonString(root, "expiry") ?? LocalFiles.ReadJsonString(root, "expired");
         DateTimeOffset? expiry = DateTimeOffset.TryParse(rawExpiry, out var parsed) ? parsed : null;
 
         return new OAuthTokenPair(access, refresh, clientId, clientSecret, expiry);
@@ -288,9 +288,6 @@ internal static class OAuthClient
         await response.OutputStream.WriteAsync(bytes);
         response.Close();
     }
-
-    private static string? GetStr(JsonObject? obj, string key) =>
-        obj?[key] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
 
     private static string FormatOAuthError(HttpStatusCode status, string body)
     {
