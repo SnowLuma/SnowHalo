@@ -225,7 +225,7 @@
 
         entry = memoryPatched.get(hash);
         if (!entry) {
-          const cacheFile = path.join(cacheDir, `${hash}.v1.js`);
+          const cacheFile = path.join(cacheDir, `${hash}.v2.js`);
           try {
             if (fs.existsSync(cacheFile)) {
               entry = splitPatched(fs.readFileSync(cacheFile, 'utf8'));

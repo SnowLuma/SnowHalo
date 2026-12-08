@@ -1,5 +1,4 @@
 (() => {
-  const REACT_FRAGMENT = Symbol.for('react.fragment');
   const SKIP_TAGS = new Set([
     'code', 'pre', 'script', 'style', 'svg', 'path',
     'noscript', 'kbd', 'samp', 'var'
@@ -12,6 +11,9 @@
   const CACHE_LIMIT = 4096;
   const FONT_MONO_RE = /\bfont-mono\b/;
   const FONT_SANS_RE = /\bfont-sans\b/;
+  const STATE_NORMAL = 0;
+  const STATE_STRICT_SKIP = 1;
+  const STATE_MONO_SKIP = 2;
 
   const ASCII_LETTER_RE = /[A-Za-z]/;
   const LEADING_WORD_RE = /^[A-Za-z]+/;
@@ -38,26 +40,78 @@
     return false;
   }
 
-  function isInSkippedContext(el, props) {
-    let sawSans = false;
-    let type = el.type;
-    let p = props;
-    let f = el._owner;
-    while (true) {
-      if (p && typeof type === 'string') {
-        const cls = typeof p.className === 'string' ? p.className : '';
-        if (isStrictSkipped(type, p, cls)) return true;
-        if (cls) {
-          const sans = cls.includes('font-sans') && FONT_SANS_RE.test(cls);
-          if (!sawSans && !sans && cls.includes('font-mono') && FONT_MONO_RE.test(cls)) return true;
-          if (sans) sawSans = true;
-        }
+  function computeFiberState(wip, parentState) {
+    if (wip.tag === 4) return STATE_NORMAL;
+    if (parentState === STATE_STRICT_SKIP) return STATE_STRICT_SKIP;
+    if (wip.tag !== 5) return parentState;
+    const type = wip.type;
+    const props = wip.pendingProps;
+    if (!props || typeof type !== 'string') return parentState;
+    const cls = typeof props.className === 'string' ? props.className : '';
+    if (isStrictSkipped(type, props, cls)) return STATE_STRICT_SKIP;
+    if (cls) {
+      if (cls.includes('font-sans') && FONT_SANS_RE.test(cls)) return STATE_NORMAL;
+      if (cls.includes('font-mono') && FONT_MONO_RE.test(cls)) return STATE_MONO_SKIP;
+    }
+    return parentState;
+  }
+
+  function getParentState(fiberState, wip) {
+    let f = wip.return;
+    if (!f) return STATE_NORMAL;
+    const cached = fiberState.get(f);
+    if (cached !== undefined) return cached;
+    const chain = [];
+    let state = STATE_NORMAL;
+    while (f) {
+      const s = fiberState.get(f);
+      if (s !== undefined) {
+        state = s;
+        break;
       }
-      if (!f) return false;
-      type = f.type;
-      p = f.pendingProps || f.memoizedProps;
+      chain.push(f);
       f = f.return;
     }
+    for (let i = chain.length - 1; i >= 0; i--) {
+      state = computeFiberState(chain[i], state);
+      fiberState.set(chain[i], state);
+    }
+    return state;
+  }
+
+  function translateHostProps(type, props, tr) {
+    let nextProps = null;
+    if (type !== 'textarea' && props.children !== undefined) {
+      const childScope = type === 'button' ? 'button' : 'jsx';
+      const nextChildren = translateChildren(props.children, tr, childScope);
+      if (nextChildren !== props.children) {
+        nextProps = Object.assign({}, props, { children: nextChildren });
+      }
+    }
+
+    for (let i = 0; i < ATTRS.length; i++) {
+      const attr = ATTRS[i];
+      const val = props[attr];
+      if (typeof val !== 'string') continue;
+      const next = tr(val, 'attr');
+      if (next === val) continue;
+      if (!nextProps) nextProps = Object.assign({}, props);
+      nextProps[attr] = next;
+    }
+
+    if (
+      type === 'input' &&
+      typeof props.value === 'string' &&
+      (props.type === 'button' || props.type === 'submit' || props.type === 'reset')
+    ) {
+      const nextVal = tr(props.value, 'attr');
+      if (nextVal !== props.value) {
+        if (!nextProps) nextProps = Object.assign({}, props);
+        nextProps.value = nextVal;
+      }
+    }
+
+    return nextProps || props;
   }
 
   function runPatternList(list, core) {
@@ -98,7 +152,7 @@
         continue;
       }
       const pair = [re, String(entry[1])];
-      const word = src.match(/^\^([A-Za-z]+)/);
+      const word = src.match(/^\^([A-Za-z]+)(?![?*])/);
       if (word) {
         const key = word[1].toLowerCase();
         let list = prefixMap.get(key);
@@ -211,55 +265,34 @@
 
   function installJsxHook(dict, initialEnabled) {
     const tr = createTranslator(dict);
+    const fiberState = new WeakMap();
     globalThis.__shI18nEnabled = initialEnabled !== false;
     globalThis.__shI18nJsxHooked = true;
 
-    globalThis.__shI18nEl = function snowhaloJsxElementHook(el) {
-      if (!globalThis.__shI18nEnabled || !el) return el;
-      const isFragment = el.type === REACT_FRAGMENT;
-      if (!isFragment && (typeof el.type !== 'string' || SKIP_TAGS.has(el.type))) return el;
-      const props = el.props;
-      if (!props) return el;
+    globalThis.__shI18nFiber = function snowhaloFiberHook(current, wip) {
+      if (!globalThis.__shI18nEnabled || !wip) return;
+      const state = computeFiberState(wip, getParentState(fiberState, wip));
+      fiberState.set(wip, state);
+      if (state !== STATE_NORMAL) return;
+      if (current !== null && current.memoizedProps === wip.pendingProps) return;
 
-      let nextProps = null;
-      if (el.type !== 'textarea') {
-        const childScope = !isFragment && el.type === 'button' ? 'button' : 'jsx';
-        const nextChildren = translateChildren(props.children, tr, childScope);
-        if (nextChildren !== props.children) {
-          nextProps = Object.assign({}, props, { children: nextChildren });
+      const tag = wip.tag;
+      if (tag === 5) {
+        const props = wip.pendingProps;
+        if (props && typeof wip.type === 'string') {
+          wip.pendingProps = translateHostProps(wip.type, props, tr);
+        }
+      } else if (tag === 7) {
+        const ret = wip.return;
+        const scope = ret && ret.tag === 5 && ret.type === 'button' ? 'button' : 'jsx';
+        wip.pendingProps = translateChildren(wip.pendingProps, tr, scope);
+      } else if (tag === 6) {
+        const ret = wip.return;
+        if (ret && (ret.tag === 5 || ret.tag === 7)) return;
+        if (typeof wip.pendingProps === 'string') {
+          wip.pendingProps = tr(wip.pendingProps, 'jsx');
         }
       }
-
-      if (!isFragment) {
-        for (let i = 0; i < ATTRS.length; i++) {
-          const attr = ATTRS[i];
-          const val = props[attr];
-          if (typeof val !== 'string') continue;
-          const next = tr(val, 'attr');
-          if (next === val) continue;
-          if (!nextProps) nextProps = Object.assign({}, props);
-          nextProps[attr] = next;
-        }
-
-        if (
-          el.type === 'input' &&
-          typeof props.value === 'string' &&
-          (props.type === 'button' || props.type === 'submit' || props.type === 'reset')
-        ) {
-          const nextVal = tr(props.value, 'attr');
-          if (nextVal !== props.value) {
-            if (!nextProps) nextProps = Object.assign({}, props);
-            nextProps.value = nextVal;
-          }
-        }
-      }
-
-      if (!nextProps || isInSkippedContext(el, props)) return el;
-      if (!Object.isFrozen(el)) {
-        el.props = nextProps;
-        return el;
-      }
-      return Object.assign({}, el, { props: nextProps });
     };
 
     return tr;
