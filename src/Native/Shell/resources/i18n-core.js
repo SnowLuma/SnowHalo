@@ -13,13 +13,9 @@
   const FONT_MONO_RE = /\bfont-mono\b/;
   const FONT_SANS_RE = /\bfont-sans\b/;
 
-  function hasAsciiLetter(s) {
-    for (let i = 0; i < s.length; i++) {
-      const c = s.charCodeAt(i);
-      if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122)) return true;
-    }
-    return false;
-  }
+  const ASCII_LETTER_RE = /[A-Za-z]/;
+  const LEADING_WORD_RE = /^[A-Za-z]+/;
+  const LEADING_DIGIT_RE = /^\d/;
 
   function looksLikeCodeOrUrl(s) {
     if (s.includes(';') || s.includes('{') || s.includes('}') || s.includes('=>')) return true;
@@ -74,102 +70,88 @@
     return null;
   }
 
+  function buildScopedMaps(rawScoped) {
+    const maps = new Map();
+    if (!rawScoped || typeof rawScoped !== 'object') return maps;
+    for (const [scope, table] of Object.entries(rawScoped)) {
+      if (table && typeof table === 'object') {
+        maps.set(scope, new Map(Object.entries(table)));
+      }
+    }
+    return maps;
+  }
+
+  function compilePatterns(rawPatterns) {
+    const prefixMap = new Map();
+    const digit = [];
+    const general = [];
+    if (!Array.isArray(rawPatterns)) return { prefixMap, digit, general };
+
+    for (let i = 0; i < rawPatterns.length; i++) {
+      const entry = rawPatterns[i];
+      if (!Array.isArray(entry) || entry.length < 2) continue;
+      const src = String(entry[0]);
+      let re;
+      try {
+        re = new RegExp(src, entry[2] || '');
+      } catch (_) {
+        continue;
+      }
+      const pair = [re, String(entry[1])];
+      const word = src.match(/^\^([A-Za-z]+)/);
+      if (word) {
+        const key = word[1].toLowerCase();
+        let list = prefixMap.get(key);
+        if (!list) prefixMap.set(key, list = []);
+        list.push(pair);
+      } else if (/^\^\(?\\d/.test(src)) {
+        digit.push(pair);
+      } else {
+        general.push(pair);
+      }
+    }
+    return { prefixMap, digit, general };
+  }
+
   function createTranslator(dict) {
     const d = dict && typeof dict === 'object' ? dict : {};
     const exactMap = new Map(Object.entries(d.exact || {}));
-    const scoped = d.scoped && typeof d.scoped === 'object' ? d.scoped : {};
-    const prefixMap = new Map();
-    const digitPatterns = [];
-    const parenPatterns = [];
-    const fallbackPatterns = [];
-
-    if (Array.isArray(d.patterns)) {
-      for (let i = 0; i < d.patterns.length; i++) {
-        const entry = d.patterns[i];
-        if (!Array.isArray(entry) || entry.length < 2) continue;
-        const src = String(entry[0]);
-        let re;
-        try {
-          re = new RegExp(src, entry[2] || '');
-        } catch (_) {
-          continue;
-        }
-        const pair = [re, String(entry[1])];
-        if (src.startsWith('^(.+)')) {
-          parenPatterns.push(pair);
-        } else if (/^\^(?:\\d|\(\\d|\\+|\\\()/.test(src)) {
-          digitPatterns.push(pair);
-        } else {
-          const m = src.match(/^\^([A-Za-z]+)/);
-          if (m) {
-            const key = m[1].toLowerCase();
-            let list = prefixMap.get(key);
-            if (!list) prefixMap.set(key, list = []);
-            list.push(pair);
-          } else {
-            fallbackPatterns.push(pair);
-          }
-        }
-      }
-    }
-
+    const scopedMaps = buildScopedMaps(d.scoped);
+    const patterns = compilePatterns(d.patterns);
     const cache = new Map();
 
     function matchPattern(core) {
       if (!core.includes(' ') && !core.includes(':')) return null;
 
-      if (core.endsWith(')')) {
-        const hit = runPatternList(parenPatterns, core);
+      const leadWord = core.match(LEADING_WORD_RE);
+      if (leadWord) {
+        const hit = runPatternList(patterns.prefixMap.get(leadWord[0].toLowerCase()), core);
+        if (hit !== null) return hit;
+      } else if (LEADING_DIGIT_RE.test(core)) {
+        const hit = runPatternList(patterns.digit, core);
         if (hit !== null) return hit;
       }
 
-      const c0 = core.charCodeAt(0);
-      if ((c0 >= 48 && c0 <= 57) || c0 === 43 || c0 === 40) {
-        const hit = runPatternList(digitPatterns, core);
-        if (hit !== null) return hit;
-      }
-
-      let end = 0;
-      while (end < core.length) {
-        const c = core.charCodeAt(end);
-        if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122)) end++;
-        else break;
-      }
-      if (end > 0) {
-        const hit = runPatternList(prefixMap.get(core.slice(0, end).toLowerCase()), core);
-        if (hit !== null) return hit;
-      }
-
-      return fallbackPatterns.length > 0 ? runPatternList(fallbackPatterns, core) : null;
+      return runPatternList(patterns.general, core);
     }
 
     function resolve(raw, scope) {
       const core = raw.trim();
       if (!core || looksLikeCodeOrUrl(core)) return raw;
 
-      let lead = '';
-      let trail = '';
-      if (core.length !== raw.length) {
-        const start = raw.indexOf(core);
-        lead = raw.slice(0, start);
-        trail = raw.slice(start + core.length);
-      }
+      const hit =
+        scopedMaps.get(scope)?.get(core) ??
+        exactMap.get(core) ??
+        matchPattern(core);
 
-      const scopedTable = scope ? scoped[scope] : null;
-      if (scopedTable && Object.prototype.hasOwnProperty.call(scopedTable, core)) {
-        return lead + scopedTable[core] + trail;
-      }
-      const exactHit = exactMap.get(core);
-      if (exactHit !== undefined) {
-        return lead + exactHit + trail;
-      }
-      const patHit = matchPattern(core);
-      return patHit !== null ? lead + patHit + trail : raw;
+      if (hit == null) return raw;
+      if (core.length === raw.length) return hit;
+      const start = raw.indexOf(core);
+      return raw.slice(0, start) + hit + raw.slice(start + core.length);
     }
 
     return function translate(raw, scope) {
-      if (typeof raw !== 'string' || raw.length === 0 || raw.length > 360) return raw;
-      if (!hasAsciiLetter(raw)) return raw;
+      if (typeof raw !== 'string' || !raw || raw.length > 360 || !ASCII_LETTER_RE.test(raw)) return raw;
 
       const cacheKey = scope ? `${scope}\0${raw}` : raw;
       const cached = cache.get(cacheKey);

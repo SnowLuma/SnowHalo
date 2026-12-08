@@ -57,7 +57,7 @@ export function PreferencesPage({
     windowAction('window-end-preview');
   }, []);
 
-  const canDownload = !!update?.mirrors?.some((m) => m.id === (selectedMirrorId ?? update.recommendedMirrorId) && m.verified);
+  const canDownload = !!update?.signatureVerified && !!update?.mirrors?.some((m) => m.id === (selectedMirrorId ?? update.recommendedMirrorId) && m.verified);
 
   return (
     <article className="preferences-page">
@@ -163,6 +163,7 @@ export function PreferencesPage({
               <div className="preference-row">
                 <span>
                   新版本 {update.version} · {(update.size / 1024 / 1024).toFixed(1)} MB
+                  {update.signatureVerified ? ' · 公钥已验签' : ''}
                   {update.checkSource ? ` · ${update.checkSource}` : ''}
                 </span>
                 <div className="client-actions">

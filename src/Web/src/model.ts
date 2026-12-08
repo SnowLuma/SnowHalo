@@ -156,6 +156,7 @@ export interface UpdateRelease {
   size: number;
   digest: string;
   checkSource?: string;
+  signatureVerified?: boolean;
   recommendedMirrorId?: string | null;
   mirrors?: UpdateMirrorProbe[] | null;
 }

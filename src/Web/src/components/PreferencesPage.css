@@ -68,7 +68,7 @@
 .range-control output { min-width: 37px; text-align: right; color: var(--muted); font: 12px var(--mono); }
 .preference-note { color: var(--muted); font-size: 12px; }
 .mirror-panel { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--line); }
-.mirror-list { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.mirror-list { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; max-height: 280px; overflow-y: auto; padding-right: 4px; }
 .mirror-item {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto auto;

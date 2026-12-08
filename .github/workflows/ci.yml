@@ -45,12 +45,36 @@ jobs:
         shell: pwsh
         run: Get-ChildItem dist/publish -Exclude AppInfo.iss | Compress-Archive -DestinationPath "dist/SnowHalo-${{ steps.version.outputs.value }}-win-x64.zip"
 
+      - name: Sign release artifacts
+        env:
+          RELEASE_SIGNING_SECRET: ${{ secrets.RELEASE_SIGNING_SECRET }}
+          IS_TAG_RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        shell: pwsh
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:RELEASE_SIGNING_SECRET)) {
+            if ($env:IS_TAG_RELEASE -eq 'true') {
+              throw 'Missing RELEASE_SIGNING_SECRET repository secret for tag release.'
+            }
+            Write-Host 'RELEASE_SIGNING_SECRET is not set; skipping release signing on non-tag build.'
+            exit 0
+          }
+          $files = @(
+            (Get-ChildItem dist/SnowHalo-Setup-*.exe).FullName
+            (Get-ChildItem dist/SnowHalo-*-win-x64.zip).FullName
+          )
+          & .\scripts\Sign-Release.ps1 -Version "${{ steps.version.outputs.value }}" -Files $files -OutDir dist
+
       - uses: actions/upload-artifact@v4
         with:
           name: SnowHalo-${{ steps.version.outputs.value }}
           path: |
             dist/SnowHalo-Setup-*.exe
             dist/SnowHalo-*-win-x64.zip
+            dist/SnowHalo-*-manifest.json
+            dist/SnowHalo-*-manifest.json.sig
+            dist/SnowHalo-*-SHA256SUMS.txt
+            dist/SnowHalo-*-SHA256SUMS.txt.sig
+            dist/SnowHalo-release-public.pem
 
       - name: Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -60,3 +84,8 @@ jobs:
           files: |
             dist/SnowHalo-Setup-*.exe
             dist/SnowHalo-*-win-x64.zip
+            dist/SnowHalo-*-manifest.json
+            dist/SnowHalo-*-manifest.json.sig
+            dist/SnowHalo-*-SHA256SUMS.txt
+            dist/SnowHalo-*-SHA256SUMS.txt.sig
+            dist/SnowHalo-release-public.pem

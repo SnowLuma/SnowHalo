@@ -596,12 +596,29 @@ export function App() {
               }
               checkUpdate={() =>
                 void run('check-update', async () => {
-                  setUpdate(await send<UpdateRelease | null>('check-update'));
+                  const res = await send<UpdateRelease | null>('check-update');
+                  setUpdate(res);
+                  if (res) {
+                    const best = res.mirrors?.find((m) => m.recommended);
+                    setToast({
+                      message: best
+                        ? `发现新版本 ${res.version}，已优选「${best.name}」`
+                        : `发现新版本 ${res.version}`
+                    });
+                  } else {
+                    setToast({ message: `当前已是最新版本 (v${state.app.version})` });
+                  }
                 })
               }
               probeUpdateMirrors={() =>
                 void run('probe-update-mirrors', async () => {
-                  setUpdate(await send<UpdateRelease>('probe-update-mirrors'));
+                  const res = await send<UpdateRelease>('probe-update-mirrors');
+                  setUpdate(res);
+                  const best = res.mirrors?.find((m) => m.recommended);
+                  setToast({
+                    message: best ? `测速完成，已优选「${best.name}」` : '测速完成，暂无可用镜像',
+                    error: !best
+                  });
                 })
               }
               downloadUpdate={(mirrorId) =>
