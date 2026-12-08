@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -9,13 +11,21 @@ using Microsoft.Win32;
 
 namespace SnowHalo;
 
-internal sealed class AppUpdates(HttpClient? client = null)
+internal sealed class AppUpdates(HttpClient? client = null, Func<ProxyEndpointSettings>? getProxy = null)
 {
+    private const int ProbeSampleBytes = 256 * 1024;
+    private const int ProbeTimeoutMs = 5000;
+    private const int MetadataTimeoutMs = 8000;
+
     private static string Metadata(string key) => typeof(AppUpdates).Assembly
         .GetCustomAttributes<AssemblyMetadataAttribute>().Single(attribute => attribute.Key == key).Value!;
     private static readonly Uri Repository = new(Metadata("RepositoryUrl").TrimEnd('/') + "/");
-    private static readonly HttpClient SharedClient = new();
-    private readonly HttpClient _client = client ?? SharedClient;
+
+    private static readonly HttpClient OfficialClient = CreatePooledClient(useSystemProxy: true);
+    private static readonly HttpClient DirectMirrorClient = CreatePooledClient(useSystemProxy: false);
+
+    private readonly HttpClient? _injectedClient = client;
+    private readonly Func<ProxyEndpointSettings>? _getProxy = getProxy;
     private Release? _available;
 
     public static string CurrentVersion { get; } = typeof(AppUpdates).Assembly
@@ -29,35 +39,320 @@ internal sealed class AppUpdates(HttpClient? client = null)
             StringComparison.OrdinalIgnoreCase);
     });
 
-    internal sealed record Release(string Version, string FileName, string Url, long Size, string Digest);
+    internal enum MirrorChannel { Official, Proxy, PrefixMirror }
+
+    internal sealed record MirrorSource(string Id, string Name, MirrorChannel Channel, bool SupportsApi, string? PrefixUrl = null)
+    {
+        public string BuildUrl(string targetUrl) => Channel == MirrorChannel.PrefixMirror && !string.IsNullOrEmpty(PrefixUrl)
+            ? PrefixUrl.TrimEnd('/') + "/" + targetUrl
+            : targetUrl;
+    }
+
+    internal sealed record MirrorProbeResult(
+        string Id,
+        string Name,
+        bool Available,
+        bool Verified,
+        long LatencyMs,
+        long SpeedBytesPerSec,
+        string Status,
+        string Message,
+        bool Recommended);
+
+    internal sealed record Release(
+        string Version,
+        string FileName,
+        string Url,
+        long Size,
+        string Digest,
+        string CheckSource,
+        string? RecommendedMirrorId = null,
+        IReadOnlyList<MirrorProbeResult>? Mirrors = null);
+
+    internal sealed record DownloadResult(string Path, string MirrorId, string MirrorName);
+
+    internal static readonly MirrorSource[] BuiltInMirrors =
+    [
+        new("gh-proxy", "gh-proxy.com", MirrorChannel.PrefixMirror, SupportsApi: true, "https://gh-proxy.com/"),
+        new("edgeone-gh-proxy", "edgeone.gh-proxy.com", MirrorChannel.PrefixMirror, SupportsApi: true, "https://edgeone.gh-proxy.com/"),
+        new("cdn-gh-proxy", "cdn.gh-proxy.com", MirrorChannel.PrefixMirror, SupportsApi: true, "https://cdn.gh-proxy.com/"),
+        new("v4-gh-proxy", "v4.gh-proxy.org", MirrorChannel.PrefixMirror, SupportsApi: true, "https://v4.gh-proxy.org/"),
+        new("gh-ddlc", "gh.ddlc.top", MirrorChannel.PrefixMirror, SupportsApi: false, "https://gh.ddlc.top/"),
+        new("wget-la", "wget.la", MirrorChannel.PrefixMirror, SupportsApi: false, "https://wget.la/"),
+        new("official", "GitHub 官方直连", MirrorChannel.Official, SupportsApi: true)
+    ];
+
+    private static HttpClient CreatePooledClient(bool useSystemProxy)
+    {
+        var handler = new SocketsHttpHandler
+        {
+            ConnectTimeout = TimeSpan.FromSeconds(5),
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+            MaxConnectionsPerServer = 16,
+            AutomaticDecompression = DecompressionMethods.None,
+            UseProxy = useSystemProxy
+        };
+        var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+        http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", Program.AppName + "/" + CurrentVersion);
+        return http;
+    }
+
+    private IReadOnlyList<MirrorSource> GetCandidateSources()
+    {
+        var list = new List<MirrorSource>(BuiltInMirrors.Length + 1);
+        if (_getProxy?.Invoke() is { Enabled: true })
+            list.Add(new("proxy", "SnowHalo 代理", MirrorChannel.Proxy, SupportsApi: true));
+        list.AddRange(BuiltInMirrors);
+        return list;
+    }
+
+    private (HttpClient Client, bool DisposeAfterUse) AcquireClient(MirrorChannel channel, ProxyEndpointSettings? proxy)
+    {
+        if (_injectedClient is not null)
+            return (_injectedClient, false);
+
+        return channel switch
+        {
+            MirrorChannel.Proxy when proxy is { Enabled: true } =>
+                (ProxyDiagnostics.CreateHttpClient(proxy, 15 * 60 * 1000, Program.AppName + "/" + CurrentVersion), true),
+            MirrorChannel.PrefixMirror => (DirectMirrorClient, false),
+            _ => (OfficialClient, false)
+        };
+    }
 
     public async Task<Release?> CheckAsync()
     {
         _available = null;
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        using var request = new HttpRequestMessage(HttpMethod.Get, $"https://api.github.com/repos{Repository.AbsolutePath}releases/latest");
-        request.Headers.UserAgent.ParseAdd(Program.AppName + "/" + CurrentVersion);
-        request.Headers.Accept.ParseAdd("application/vnd.github+json");
-        using var response = await _client.SendAsync(request, timeout.Token);
-        if (response.StatusCode == HttpStatusCode.NotFound) throw new UserError("尚未发布可下载的正式版本。");
-        if (response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests)
-            throw new UserError("GitHub 暂时限制了更新请求，请稍后再试。");
-        response.EnsureSuccessStatusCode();
+        var apiUrl = $"https://api.github.com/repos{Repository.AbsolutePath}releases/latest";
+        var arch = RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant();
+        var proxy = _getProxy?.Invoke();
+        var apiSources = GetCandidateSources().Where(s => s.SupportsApi).ToArray();
+
+        HttpClient? proxyClient = null;
+        if (_injectedClient is null && proxy is { Enabled: true })
+            proxyClient = ProxyDiagnostics.CreateHttpClient(proxy, MetadataTimeoutMs, Program.AppName + "/" + CurrentVersion);
 
         try
         {
-            using var json = await response.Content.ReadFromJsonAsync<JsonDocument>(cancellationToken: timeout.Token)
-                ?? throw new UserError("GitHub 返回了空的版本信息。");
-            _available = SelectRelease(json.RootElement, CurrentVersion, Installed, RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant());
+            using var raceCts = new CancellationTokenSource(MetadataTimeoutMs);
+            var pending = apiSources.Select(source =>
+            {
+                var http = _injectedClient ?? (source.Channel switch
+                {
+                    MirrorChannel.Proxy => proxyClient ?? OfficialClient,
+                    MirrorChannel.PrefixMirror => DirectMirrorClient,
+                    _ => OfficialClient
+                });
+                return TryFetchReleaseFromSourceAsync(http, source, apiUrl, arch, raceCts.Token);
+            }).ToList();
+
+            bool sawNotFound = false;
+            bool sawRateLimit = false;
+            Exception? lastError = null;
+            Release? found = null;
+
+            while (pending.Count > 0)
+            {
+                var finished = await Task.WhenAny(pending);
+                pending.Remove(finished);
+                var outcome = await finished;
+
+                if (outcome.Succeeded)
+                {
+                    raceCts.Cancel();
+                    found = outcome.Release;
+                    break;
+                }
+
+                sawNotFound |= outcome.NotFound;
+                sawRateLimit |= outcome.RateLimited;
+                if (outcome.Error is not null && !outcome.Cancelled) lastError = outcome.Error;
+            }
+
+            if (found is null)
+            {
+                if (sawNotFound) throw new UserError("尚未发布可下载的正式版本。");
+                if (sawRateLimit) throw new UserError("GitHub 与镜像暂时限制了更新请求，请稍后再试。");
+                if (lastError is not null)
+                    throw lastError is UserError ue ? ue : new UserError($"检查更新失败：{lastError.Message}");
+                return null;
+            }
+
+            var probed = await ProbeMirrorsAsync(found);
+            _available = probed;
+            return probed;
         }
-        catch (Exception error) when (error is JsonException or KeyNotFoundException or InvalidOperationException)
+        finally
         {
-            throw new UserError("GitHub 返回的版本信息无效，请稍后重试。");
+            proxyClient?.Dispose();
         }
-        return _available;
     }
 
-    internal static Release? SelectRelease(JsonElement release, string current, bool installed, string architecture)
+    public async Task<Release> ProbeMirrorsAsync()
+    {
+        var release = _available ?? throw new UserError("请先检查更新。");
+        var probed = await ProbeMirrorsAsync(release);
+        _available = probed;
+        return probed;
+    }
+
+    internal async Task<Release> ProbeMirrorsAsync(Release release)
+    {
+        var sources = GetCandidateSources();
+        var proxy = _getProxy?.Invoke();
+
+        HttpClient? proxyClient = null;
+        if (_injectedClient is null && proxy is { Enabled: true })
+            proxyClient = ProxyDiagnostics.CreateHttpClient(proxy, ProbeTimeoutMs, Program.AppName + "/" + CurrentVersion);
+
+        try
+        {
+            var tasks = sources.Select(source =>
+            {
+                var http = _injectedClient ?? (source.Channel switch
+                {
+                    MirrorChannel.Proxy => proxyClient ?? OfficialClient,
+                    MirrorChannel.PrefixMirror => DirectMirrorClient,
+                    _ => OfficialClient
+                });
+                return ProbeSingleMirrorAsync(http, source, release);
+            });
+
+            var results = await Task.WhenAll(tasks);
+            var sorted = results
+                .OrderByDescending(r => r.Verified)
+                .ThenBy(r => EstimatedDownloadSeconds(r, release.Size))
+                .ThenBy(r => r.LatencyMs)
+                .ToArray();
+
+            var bestId = sorted.FirstOrDefault(r => r.Verified)?.Id;
+            var marked = sorted
+                .Select(r => r with { Recommended = bestId is not null && r.Id == bestId })
+                .ToArray();
+
+            return release with { RecommendedMirrorId = bestId, Mirrors = marked };
+        }
+        finally
+        {
+            proxyClient?.Dispose();
+        }
+    }
+
+    internal static double EstimatedDownloadSeconds(MirrorProbeResult r, long fileSize)
+    {
+        if (!r.Verified || r.SpeedBytesPerSec <= 0) return double.MaxValue;
+        return (r.LatencyMs / 1000.0) + ((double)fileSize / r.SpeedBytesPerSec);
+    }
+
+    internal async Task<MirrorProbeResult> ProbeSingleMirrorAsync(HttpClient http, MirrorSource source, Release release)
+    {
+        var url = source.BuildUrl(release.Url);
+        using var cts = new CancellationTokenSource(ProbeTimeoutMs);
+        var connectSw = Stopwatch.StartNew();
+
+        try
+        {
+            var probeEnd = Math.Min(ProbeSampleBytes - 1, Math.Max(0, release.Size - 1));
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            if (http.DefaultRequestHeaders.UserAgent.Count == 0)
+                req.Headers.UserAgent.ParseAdd(Program.AppName + "/" + CurrentVersion);
+            req.Headers.Range = new RangeHeaderValue(0, probeEnd);
+
+            using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+            var latencyMs = Math.Max(1, connectSw.ElapsedMilliseconds);
+
+            if (resp.StatusCode != HttpStatusCode.OK && resp.StatusCode != HttpStatusCode.PartialContent)
+                return ProbeFail(source, latencyMs, "error", $"HTTP {(int)resp.StatusCode}");
+
+            var mediaType = resp.Content.Headers.ContentType?.MediaType ?? "";
+            if (!IsBinaryContentType(mediaType))
+                return ProbeFail(source, latencyMs, "invalid", $"响应类型异常 ({mediaType})");
+
+            long? reportedSize = resp.StatusCode == HttpStatusCode.PartialContent
+                ? resp.Content.Headers.ContentRange?.Length
+                : resp.Content.Headers.ContentLength;
+
+            if (reportedSize != release.Size)
+                return ProbeFail(source, latencyMs, "invalid", "文件大小未通过校验");
+
+            var expectedSample = (int)Math.Min(ProbeSampleBytes, release.Size);
+            var sample = new byte[expectedSample];
+            await using var stream = await resp.Content.ReadAsStreamAsync(cts.Token);
+
+            var transferSw = Stopwatch.StartNew();
+            int totalRead = 0;
+            while (totalRead < expectedSample)
+            {
+                int n = await stream.ReadAsync(sample.AsMemory(totalRead, expectedSample - totalRead), cts.Token);
+                if (n == 0) break;
+                totalRead += n;
+            }
+            transferSw.Stop();
+
+            if (totalRead < expectedSample)
+                return ProbeFail(source, latencyMs, "invalid", "响应提前中断");
+
+            if (!HasExactFileSignature(release.FileName, sample.AsSpan(0, totalRead)))
+                return ProbeFail(source, latencyMs, "invalid", "文件签名校验失败");
+
+            var transferSeconds = Math.Max(transferSw.Elapsed.TotalSeconds, 0.001);
+            var speed = (long)(totalRead / transferSeconds);
+            return new MirrorProbeResult(
+                source.Id, source.Name, true, true, latencyMs, speed,
+                "ok", $"{latencyMs} ms · {FormatSpeed(speed)}", false);
+        }
+        catch (OperationCanceledException)
+        {
+            return ProbeFail(source, connectSw.ElapsedMilliseconds, "error", "测速超时");
+        }
+        catch (Exception ex)
+        {
+            return ProbeFail(source, connectSw.ElapsedMilliseconds, "error", ShortError(ex));
+        }
+    }
+
+    private static MirrorProbeResult ProbeFail(MirrorSource source, long latencyMs, string status, string message) =>
+        new(source.Id, source.Name, false, false, latencyMs, 0, status, message, false);
+
+    private sealed record FetchOutcome(bool Succeeded, Release? Release, bool NotFound, bool RateLimited, bool Cancelled, Exception? Error);
+
+    private async Task<FetchOutcome> TryFetchReleaseFromSourceAsync(
+        HttpClient http, MirrorSource source, string apiUrl, string architecture, CancellationToken ct)
+    {
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, source.BuildUrl(apiUrl));
+            if (http.DefaultRequestHeaders.UserAgent.Count == 0)
+                request.Headers.UserAgent.ParseAdd(Program.AppName + "/" + CurrentVersion);
+            request.Headers.Accept.ParseAdd("application/vnd.github+json");
+
+            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+            if (response.StatusCode == HttpStatusCode.NotFound)
+                return new(false, null, source.Channel is MirrorChannel.Official or MirrorChannel.Proxy, false, false, null);
+            if (response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests)
+                return new(false, null, false, true, false, new UserError("请求过于频繁"));
+            response.EnsureSuccessStatusCode();
+
+            using var json = await response.Content.ReadFromJsonAsync<JsonDocument>(cancellationToken: ct)
+                ?? throw new UserError("返回了空的版本信息。");
+            var selected = SelectRelease(json.RootElement, CurrentVersion, Installed, architecture, source.Name);
+            return new(true, selected, false, false, false, null);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return new(false, null, false, false, true, null);
+        }
+        catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
+        {
+            return new(false, null, false, false, false, new UserError("返回的版本信息无效，请稍后重试。"));
+        }
+        catch (Exception ex)
+        {
+            return new(false, null, false, false, false, ex);
+        }
+    }
+
+    internal static Release? SelectRelease(JsonElement release, string current, bool installed, string architecture, string checkSource = "GitHub 官方直连")
     {
         var tag = release.GetProperty("tag_name").GetString() ?? "";
         var version = tag.StartsWith('v') ? tag[1..] : tag;
@@ -91,44 +386,120 @@ internal sealed class AppUpdates(HttpClient? client = null)
         if (checksum.Length != SHA256.HashSizeInBytes * 2 || !checksum.All(Uri.IsHexDigit))
             throw new UserError("发布包的 SHA-256 校验值无效。");
 
-        return new(version, fileName, address.AbsoluteUri, size, checksum);
+        return new(version, fileName, address.AbsoluteUri, size, checksum, checkSource);
     }
 
-    public async Task<string> DownloadAsync(string directory, IProgress<int> progress)
+    public async Task<DownloadResult> DownloadAsync(string directory, IProgress<int> progress, string? mirrorId = null)
     {
         var release = _available ?? throw new UserError("请先检查更新。");
+        var targetId = string.IsNullOrWhiteSpace(mirrorId) ? release.RecommendedMirrorId : mirrorId;
+        if (string.IsNullOrWhiteSpace(targetId))
+            throw new UserError("当前没有通过验证的可用镜像，请重新测速后重试。");
+
+        var source = GetCandidateSources().FirstOrDefault(s => s.Id == targetId)
+            ?? throw new UserError("指定的更新镜像无效或当前不可用。");
+
         Directory.CreateDirectory(directory);
         var destination = Path.Combine(directory, release.FileName);
         var temporary = destination + ".download";
-        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(15));
+
+        var (http, disposeAfterUse) = AcquireClient(source.Channel, _getProxy?.Invoke());
         try
         {
-            using var response = await _client.GetAsync(release.Url, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
-            response.EnsureSuccessStatusCode();
-            await using (var source = await response.Content.ReadAsStreamAsync(timeout.Token))
-            await using (var file = new FileStream(temporary, new FileStreamOptions
-            { Mode = FileMode.Create, Access = FileAccess.Write, Options = FileOptions.Asynchronous, Share = FileShare.None }))
-            using (var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
-            {
-                var buffer = new byte[81920];
-                long received = 0;
-                var lastPercent = -1;
-                int count;
-                while ((count = await source.ReadAsync(buffer, timeout.Token)) != 0)
-                {
-                    received += count;
-                    if (received > release.Size) throw new UserError("更新包大小与发布信息不符，请重新检查更新。");
-                    await file.WriteAsync(buffer.AsMemory(0, count), timeout.Token);
-                    hash.AppendData(buffer, 0, count);
-                    var percent = (int)(received * 100 / release.Size);
-                    if (percent != lastPercent) progress.Report(lastPercent = percent);
-                }
-                if (received != release.Size || !Convert.ToHexString(hash.GetHashAndReset()).Equals(release.Digest, StringComparison.OrdinalIgnoreCase))
-                    throw new UserError("更新包校验失败，请重新下载。");
-            }
+            await DownloadFromSourceAsync(http, source, release, temporary, progress);
             File.Move(temporary, destination, overwrite: true);
-            return destination;
+            return new DownloadResult(destination, source.Id, source.Name);
         }
-        finally { File.Delete(temporary); }
+        finally
+        {
+            if (disposeAfterUse) http.Dispose();
+            TryDelete(temporary);
+        }
+    }
+
+    private static async Task DownloadFromSourceAsync(
+        HttpClient http, MirrorSource source, Release release, string temporary, IProgress<int> progress)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(15));
+        using var req = new HttpRequestMessage(HttpMethod.Get, source.BuildUrl(release.Url));
+        if (http.DefaultRequestHeaders.UserAgent.Count == 0)
+            req.Headers.UserAgent.ParseAdd(Program.AppName + "/" + CurrentVersion);
+
+        using var response = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+        response.EnsureSuccessStatusCode();
+
+        var mediaType = response.Content.Headers.ContentType?.MediaType ?? "";
+        if (!IsBinaryContentType(mediaType))
+            throw new UserError($"镜像 {source.Name} 返回了无效的响应类型 ({mediaType})。");
+
+        if (response.Content.Headers.ContentLength != release.Size)
+            throw new UserError($"镜像 {source.Name} 返回的文件大小与发布信息不符。");
+
+        await using (var sourceStream = await response.Content.ReadAsStreamAsync(timeout.Token))
+        await using (var file = new FileStream(temporary, new FileStreamOptions
+        { Mode = FileMode.Create, Access = FileAccess.Write, Options = FileOptions.Asynchronous, Share = FileShare.None }))
+        using (var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
+        {
+            var buffer = new byte[81920];
+            long received = 0;
+            var lastPercent = -1;
+            bool signatureChecked = false;
+            int count;
+            while ((count = await sourceStream.ReadAsync(buffer, timeout.Token)) != 0)
+            {
+                if (!signatureChecked)
+                {
+                    signatureChecked = true;
+                    if (!HasExactFileSignature(release.FileName, buffer.AsSpan(0, count)))
+                        throw new UserError($"镜像 {source.Name} 返回的文件签名校验未通过。");
+                }
+                received += count;
+                if (received > release.Size)
+                    throw new UserError("更新包大小与发布信息不符，请重新检查更新。");
+                await file.WriteAsync(buffer.AsMemory(0, count), timeout.Token);
+                hash.AppendData(buffer, 0, count);
+                var percent = (int)(received * 100 / release.Size);
+                if (percent != lastPercent) progress.Report(lastPercent = percent);
+            }
+            if (received != release.Size || !Convert.ToHexString(hash.GetHashAndReset()).Equals(release.Digest, StringComparison.OrdinalIgnoreCase))
+                throw new UserError($"镜像 {source.Name} 下载的更新包 SHA-256 校验失败。");
+        }
+    }
+
+    internal static bool IsBinaryContentType(string mediaType) =>
+        string.IsNullOrEmpty(mediaType) ||
+        (!mediaType.StartsWith("text/", StringComparison.OrdinalIgnoreCase) &&
+         !mediaType.Contains("json", StringComparison.OrdinalIgnoreCase) &&
+         !mediaType.Contains("xml", StringComparison.OrdinalIgnoreCase));
+
+    internal static bool HasExactFileSignature(string fileName, ReadOnlySpan<byte> bytes)
+    {
+        if (fileName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            return bytes.Length >= 2 && bytes[0] == 0x4D && bytes[1] == 0x5A; // PE/DOS MZ
+        if (fileName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+            return bytes.Length >= 4 && bytes[0] == 0x50 && bytes[1] == 0x4B && bytes[2] == 0x03 && bytes[3] == 0x04; // PK\x03\x04
+        return true;
+    }
+
+    private static string FormatSpeed(long bytesPerSec)
+    {
+        if (bytesPerSec >= 1024 * 1024)
+            return $"{bytesPerSec / (1024.0 * 1024.0):F1} MB/s";
+        if (bytesPerSec >= 1024)
+            return $"{bytesPerSec / 1024.0:F0} KB/s";
+        return $"{bytesPerSec} B/s";
+    }
+
+    private static string ShortError(Exception ex)
+    {
+        if (ex is HttpRequestException hre && hre.StatusCode is { } code)
+            return $"HTTP {(int)code}";
+        var msg = ex.InnerException?.Message ?? ex.Message;
+        return msg.Length > 48 ? msg[..45] + "..." : msg;
+    }
+
+    private static void TryDelete(string path)
+    {
+        try { if (File.Exists(path)) File.Delete(path); } catch { }
     }
 }

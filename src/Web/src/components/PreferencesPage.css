@@ -67,4 +67,30 @@
 .range-control input { min-width: 50px; width: 100%; min-height: 20px; padding: 0; accent-color: #23595e; cursor: pointer; background: none; border: 0; }
 .range-control output { min-width: 37px; text-align: right; color: var(--muted); font: 12px var(--mono); }
 .preference-note { color: var(--muted); font-size: 12px; }
+.mirror-panel { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--line); }
+.mirror-list { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.mirror-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px 10px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--inset);
+  color: var(--text);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+.mirror-item:hover { background: var(--hover); }
+.mirror-item.is-selected { border-color: var(--accent-solid); }
+.mirror-item.is-fail { opacity: .72; cursor: default; }
+.mirror-item input[type="radio"] { margin: 0; accent-color: var(--accent-solid); cursor: pointer; }
+.mirror-name { font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mirror-badge { padding: 1px 6px; border-radius: 999px; font-size: 11px; line-height: 1.45; }
+.mirror-badge.is-best { background: #1b6d5422; color: var(--ok); }
+.mirror-badge.is-valid { background: #315c701a; color: var(--accent); }
+.mirror-badge.is-err { background: #902c401a; color: var(--danger); }
+.mirror-stat { color: var(--muted); font: 11.5px var(--mono); white-space: nowrap; }
 @media (max-width:600px) { .preference-section { grid-template-columns: 1fr; gap: 12px; } }

@@ -5,11 +5,13 @@
     'noscript', 'kbd', 'samp', 'var'
   ]);
   const SKIP_CLASSES = [
-    'monaco-editor', 'xterm', 'cm-editor', 'hljs', 'shiki',
-    'markdown-body', 'sh-popover', 'sh-tools', 'sh-opt'
+    'monaco-editor', 'xterm', 'line-content', 'code-block',
+    'sh-popover', 'sh-tools', 'sh-opt'
   ];
   const ATTRS = ['title', 'placeholder', 'aria-label', 'alt'];
   const CACHE_LIMIT = 4096;
+  const FONT_MONO_RE = /\bfont-mono\b/;
+  const FONT_SANS_RE = /\bfont-sans\b/;
 
   function hasAsciiLetter(s) {
     for (let i = 0; i < s.length; i++) {
@@ -28,11 +30,38 @@
     return at > 0 && s.indexOf('.', at) > at + 1;
   }
 
-  function hasSkippedClass(cls) {
+  function isStrictSkipped(type, props, cls) {
+    if (SKIP_TAGS.has(type)) return true;
+    const ce = props.contentEditable;
+    if (ce === true || ce === 'true' || ce === '' || ce === 'plaintext-only') return true;
+    if (props['data-sh-tools'] || props['data-line-tokens'] !== undefined) return true;
+    if (!cls) return false;
     for (let i = 0; i < SKIP_CLASSES.length; i++) {
       if (cls.includes(SKIP_CLASSES[i])) return true;
     }
     return false;
+  }
+
+  function isInSkippedContext(el, props) {
+    let sawSans = false;
+    let type = el.type;
+    let p = props;
+    let f = el._owner;
+    while (true) {
+      if (p && typeof type === 'string') {
+        const cls = typeof p.className === 'string' ? p.className : '';
+        if (isStrictSkipped(type, p, cls)) return true;
+        if (cls) {
+          const sans = cls.includes('font-sans') && FONT_SANS_RE.test(cls);
+          if (!sawSans && !sans && cls.includes('font-mono') && FONT_MONO_RE.test(cls)) return true;
+          if (sans) sawSans = true;
+        }
+      }
+      if (!f) return false;
+      type = f.type;
+      p = f.pendingProps || f.memoizedProps;
+      f = f.return;
+    }
   }
 
   function runPatternList(list, core) {
@@ -153,8 +182,9 @@
     };
   }
 
-  function translateChildren(children, tr) {
-    if (typeof children === 'string') return tr(children, 'jsx');
+  function translateChildren(children, tr, scope) {
+    const childScope = scope || 'jsx';
+    if (typeof children === 'string') return tr(children, childScope);
     if (!Array.isArray(children) || children.length === 0) return children;
 
     let allPrimitive = children.length <= 6;
@@ -180,7 +210,7 @@
         const item = children[i];
         if (typeof item === 'string' || typeof item === 'number') joined += item;
       }
-      const whole = tr(joined, 'jsx');
+      const whole = tr(joined, childScope);
       if (whole !== joined) return whole;
     }
 
@@ -188,8 +218,8 @@
     for (let i = 0; i < children.length; i++) {
       const item = children[i];
       if (typeof item !== 'string') continue;
-      if (primCount > 1 && item.trim().length <= 3) continue;
-      const next = tr(item, 'jsx');
+      if (primCount > 1 && item.trim().length <= 2) continue;
+      const next = tr(item, childScope);
       if (next === item) continue;
       if (!nextArr) nextArr = children.slice();
       nextArr[i] = next;
@@ -209,17 +239,13 @@
       const props = el.props;
       if (!props) return el;
 
-      if (!isFragment) {
-        if (props.contentEditable === true || props.contentEditable === 'true') return el;
-        if (props['data-sh-tools'] || props['data-sh-skip-i18n']) return el;
-        if (typeof props.className === 'string' && hasSkippedClass(props.className)) return el;
-      }
-
       let nextProps = null;
-      const nextChildren = el.type === 'textarea' ? props.children : translateChildren(props.children, tr);
-      if (nextChildren !== props.children) {
-        nextProps = Object.assign({}, props);
-        nextProps.children = nextChildren;
+      if (el.type !== 'textarea') {
+        const childScope = !isFragment && el.type === 'button' ? 'button' : 'jsx';
+        const nextChildren = translateChildren(props.children, tr, childScope);
+        if (nextChildren !== props.children) {
+          nextProps = Object.assign({}, props, { children: nextChildren });
+        }
       }
 
       if (!isFragment) {
@@ -246,7 +272,7 @@
         }
       }
 
-      if (!nextProps) return el;
+      if (!nextProps || isInSkippedContext(el, props)) return el;
       if (!Object.isFrozen(el)) {
         el.props = nextProps;
         return el;

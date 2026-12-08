@@ -25,6 +25,7 @@ import type {
   ShortcutStatus,
   SnowHaloProxyConfig,
   State,
+  UpdateDownloadResult,
   UpdateRelease
 } from './model';
 import { useOperations } from './operations';
@@ -598,10 +599,16 @@ export function App() {
                   setUpdate(await send<UpdateRelease | null>('check-update'));
                 })
               }
-              downloadUpdate={() =>
+              probeUpdateMirrors={() =>
+                void run('probe-update-mirrors', async () => {
+                  setUpdate(await send<UpdateRelease>('probe-update-mirrors'));
+                })
+              }
+              downloadUpdate={(mirrorId) =>
                 void run('download-update', async () => {
                   setUpdatePercent(0);
-                  await send('download-update');
+                  const res = await send<UpdateDownloadResult>('download-update', mirrorId ? { mirrorId } : undefined);
+                  setToast({ message: `已通过 ${res.mirrorName} 下载并校验完成` });
                 })
               }
               openDataDir={() => void send('open-data-dir')}

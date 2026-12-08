@@ -137,12 +137,33 @@ export interface SandboxStatus {
   geminiConfigPath: string;
 }
 
+export interface UpdateMirrorProbe {
+  id: string;
+  name: string;
+  available: boolean;
+  verified: boolean;
+  latencyMs: number;
+  speedBytesPerSec: number;
+  status: string;
+  message: string;
+  recommended: boolean;
+}
+
 export interface UpdateRelease {
   version: string;
   fileName: string;
   url: string;
   size: number;
   digest: string;
+  checkSource?: string;
+  recommendedMirrorId?: string | null;
+  mirrors?: UpdateMirrorProbe[] | null;
+}
+
+export interface UpdateDownloadResult {
+  path: string;
+  mirrorId: string;
+  mirrorName: string;
 }
 
 export interface Preferences {

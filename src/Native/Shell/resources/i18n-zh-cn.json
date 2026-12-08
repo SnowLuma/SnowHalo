@@ -957,7 +957,7 @@
     "Global (all projects)": "全局（所有项目）",
     "Built In": "内置",
     "Standalone": "独立模式",
-    "New": "新建",
+    "New": "新",
     "Edit comment": "编辑批注",
     "Edit Comment": "编辑批注",
     "Delete comment": "删除批注",
@@ -1132,7 +1132,7 @@
     "View Branches": "查看分支",
     "Edit Model": "编辑模型",
     "Orchestrator": "编排器",
-    "Worktree": "Worktree",
+    "Worktree": "工作树",
     "Add Context": "添加上下文",
     "Live chat": "实时对话",
     "Record Audio": "录制音频",
@@ -1298,7 +1298,7 @@
     "Bottom Panel": "底部面板",
     "Verbose": "详细",
     "Contrast": "对比度",
-    "Strong": "高对比",
+    "Strong": "强",
     "Font": "字体",
     "Font size": "字号",
     "Preset": "预设",
@@ -1454,7 +1454,61 @@
     "Pin Workspace": "置顶工作区",
     "Unpin Workspace": "取消置顶工作区",
     "Workspace Settings": "工作区设置",
-    "Waiting on background work": "正在等待后台任务"
+    "Waiting on background work": "正在等待后台任务",
+    "Worktrees": "工作树",
+    "Offloads routine steps to a faster executor. Same quality, fewer tokens used.": "将常规步骤分流给更快的执行模型。同等质量，消耗更少 Token。",
+    "Default (Gemini Pro)": "默认 (Gemini Pro)",
+    "The Orchestrator's own planner": "编排器自带规划器",
+    "From settings": "来自设置",
+    "New models have been enabled for you!": "已为你启用新模型！",
+    "Your Remote setting": "你的远程设置",
+    "Your This Computer setting": "你的本机设置",
+    "When toggled on, Antigravity collects usage data to help Google enhance performance and features.": "开启后，Antigravity 会收集使用数据以帮助 Google 改进性能和功能。",
+    "Receive product updates, tips, and promotions from Google Antigravity via email.": "通过电子邮件接收来自 Google Antigravity 的产品更新、使用技巧和优惠活动。",
+    "Hide name and email": "隐藏姓名和邮箱",
+    "Hide your name, email, and profile photo from the greeting, settings, and feedback screens.": "在欢迎页、设置和反馈界面中隐藏你的姓名、邮箱和头像。",
+    "By using this app, you agree to its": "使用此应用即表示你同意其",
+    "Authenticated via Enterprise Gateway": "已通过企业网关认证",
+    "Managed by Enterprise Gateway": "由企业网关管理",
+    "Google One referral": "Google One 推荐",
+    "Share your referral link with friends": "与好友分享你的推荐链接",
+    "Invite a Friend": "邀请好友",
+    "API Keys": "API 密钥",
+    "your Google AI Studio key": "你的 Google AI Studio 密钥",
+    "to use Gemini models at API pricing for chats on this computer.": "即可在本机对话中按 API 价格使用 Gemini 模型。",
+    "Gemini API Key": "Gemini API 密钥",
+    "Gemini API key": "Gemini API 密钥",
+    "Enter API key": "输入 API 密钥",
+    "Active": "已启用",
+    "Resetting...": "正在重置...",
+    "Saved Gemini API key": "已保存 Gemini API 密钥",
+    "Hide API key": "隐藏 API 密钥",
+    "Show API key": "显示 API 密钥",
+    "Delete key": "删除密钥",
+    "Seasonal touches": "节日装饰",
+    "Small holiday details through Jan 1": "在 1 月 1 日前展示节日小装饰",
+    "Search shortcuts...": "搜索快捷键...",
+    "Search shortcuts": "搜索快捷键",
+    "VS Code keyboard shortcuts": "VS Code 键盘快捷键",
+    "Inspect live bindings or record custom key chords filtered to": "查看实时按键绑定或录制筛选后的自定义组合键：",
+    "— edits here update the single shared list.": "— 此处的编辑会同步更新共享列表。",
+    "Danger Zone": "危险区域",
+    "Delete project": "删除项目",
+    "Delete workspace": "删除工作区",
+    "this project": "此项目",
+    "this workspace": "此工作区",
+    "including": "包含",
+    "is managed by the": "由",
+    "automation and can only be deleted by deleting that automation.": "自动化任务管理，只能通过删除该自动化任务来删除。",
+    "Subtitles": "副标题",
+    "Project + Worktree": "项目 + 工作树",
+    "Workspace + Worktree": "工作区 + 工作树",
+    "Automatically pin conversations when you send a message. Unpin as needed to keep your Pinned list focused.": "发送消息时自动置顶会话。你可以随时取消置顶，以保持置顶列表精简。"
+  },
+  "scoped": {
+    "button": {
+      "New": "新建"
+    }
   },
   "patterns": [
     [
@@ -1950,6 +2004,41 @@
     [
       "^Send now: (.+)$",
       "立即发送：$1"
+    ],
+    [
+      "^Changes take effect after restarting (.+)\\.$",
+      "更改将在重启 $1 后生效。",
+      "i"
+    ],
+    [
+      "^Saved Gemini API key ending in (.+)$",
+      "已保存末尾为 $1 的 Gemini API 密钥",
+      "i"
+    ],
+    [
+      "^Low contrast ratio \\(([^)]+)\\)\\. Text may be hard to read\\.$",
+      "对比度过低（$1），文字可能难以辨认。",
+      "i"
+    ],
+    [
+      "^Opened from (.+)$",
+      "打开自 $1",
+      "i"
+    ],
+    [
+      "^(\\d+)\\s+active conversations?\\s+and\\s+(\\d+)\\s+archived conversations?$",
+      "$1 个活动会话和 $2 个已归档会话",
+      "i"
+    ],
+    [
+      "^(\\d+)\\s+active conversations?$",
+      "$1 个活动会话",
+      "i"
+    ],
+    [
+      "^(\\d+)\\s+archived conversations?$",
+      "$1 个已归档会话",
+      "i"
     ]
   ]
 }

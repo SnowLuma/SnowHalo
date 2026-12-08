@@ -19,7 +19,8 @@ interface Props {
   changeAppearance(value: Appearance): Promise<void>;
   changeBackground(action: 'pick-background' | 'reset-background'): void;
   checkUpdate(): void;
-  downloadUpdate(): void;
+  probeUpdateMirrors(): void;
+  downloadUpdate(mirrorId?: string): void;
   openDataDir(): void;
 }
 
@@ -39,16 +40,24 @@ export function PreferencesPage({
   changeAppearance,
   changeBackground,
   checkUpdate,
+  probeUpdateMirrors,
   downloadUpdate,
   openDataDir
 }: Props) {
   const { transparentBackground, backgroundTransparency, customBackground } = preferences;
   const clientPath = preferences.antigravityExecutable ?? client.executable;
+  const [selectedMirrorId, setSelectedMirrorId] = useState<string | undefined>(undefined);
+
+  useEffect(() => {
+    setSelectedMirrorId(update?.recommendedMirrorId ?? undefined);
+  }, [update?.version, update?.recommendedMirrorId]);
 
   useEffect(() => () => {
     document.documentElement.style.removeProperty('--preview-transparency');
     windowAction('window-end-preview');
   }, []);
+
+  const canDownload = !!update?.mirrors?.some((m) => m.id === (selectedMirrorId ?? update.recommendedMirrorId) && m.verified);
 
   return (
     <article className="preferences-page">
@@ -150,14 +159,60 @@ export function PreferencesPage({
           </div>
           {update === null && <p className="preference-note" role="status">已是最新版本</p>}
           {update && (
-            <div className="preference-row">
-              <span>新版本 {update.version} · {(update.size / 1024 / 1024).toFixed(1)} MB</span>
-              <div className="client-actions">
-                <button disabled={!!busy} onClick={downloadUpdate}>
-                  {busy === 'download-update' ? `正在下载 ${updatePercent}%` : '下载并打开'}
-                </button>
+            <>
+              <div className="preference-row">
+                <span>
+                  新版本 {update.version} · {(update.size / 1024 / 1024).toFixed(1)} MB
+                  {update.checkSource ? ` · ${update.checkSource}` : ''}
+                </span>
+                <div className="client-actions">
+                  <button disabled={!!busy} onClick={probeUpdateMirrors}>
+                    {busy === 'probe-update-mirrors' ? '正在测速…' : '重新测速'}
+                  </button>
+                  <button disabled={!!busy || !canDownload} onClick={() => downloadUpdate(selectedMirrorId)}>
+                    {busy === 'download-update' ? `正在下载 ${updatePercent}%` : '下载并打开'}
+                  </button>
+                </div>
               </div>
-            </div>
+              {update.mirrors && update.mirrors.length > 0 && (
+                <div className="mirror-panel">
+                  <p className="preference-note">
+                    {(() => {
+                      const verifiedCount = update.mirrors.filter((m) => m.verified).length;
+                      const rec = update.mirrors.find((m) => m.recommended);
+                      return verifiedCount > 0 && rec
+                        ? `已测速验证 ${verifiedCount}/${update.mirrors.length} 个镜像源，已自动优选「${rec.name}」（可切换其他已验证镜像）`
+                        : '暂未探测到通过验证的可用镜像源，请检查网络或代理后点击“重新测速”';
+                    })()}
+                  </p>
+                  <div className="mirror-list" role="radiogroup" aria-label="更新镜像源">
+                    {update.mirrors.map((mirror) => {
+                      const checked = (selectedMirrorId ?? update.recommendedMirrorId) === mirror.id;
+                      return (
+                        <label
+                          key={mirror.id}
+                          className={`mirror-item${mirror.verified ? ' is-ok' : ' is-fail'}${checked ? ' is-selected' : ''}`}
+                        >
+                          <input
+                            type="radio"
+                            name="update-mirror"
+                            value={mirror.id}
+                            disabled={!!busy || !mirror.verified}
+                            checked={checked}
+                            onChange={() => setSelectedMirrorId(mirror.id)}
+                          />
+                          <span className="mirror-name">{mirror.name}</span>
+                          {mirror.recommended && <span className="mirror-badge is-best">自动优选</span>}
+                          {!mirror.recommended && mirror.verified && <span className="mirror-badge is-valid">已验证</span>}
+                          {!mirror.verified && <span className="mirror-badge is-err">不可用</span>}
+                          <span className="mirror-stat">{mirror.message}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </>
           )}
         </div>
       </section>

@@ -25,7 +25,7 @@ internal sealed class ManagerActions(
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly DesktopShortcuts _shortcuts = new(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory));
-    private readonly AppUpdates _updates = new();
+    private readonly AppUpdates _updates = new(getProxy: () => proxyStore.Read().Proxy);
     private CancellationTokenSource? _oauthCts;
     private string PreferencesPath => Path.Combine(dataDirectory, "preferences.json");
 
@@ -41,9 +41,12 @@ internal sealed class ManagerActions(
                 return await StateAsync();
             case "check-update":
                 return await _updates.CheckAsync();
+            case "probe-update-mirrors":
+                return await _updates.ProbeMirrorsAsync();
             case "download-update":
-                var download = await _updates.DownloadAsync(Path.Combine(dataDirectory, "Updates"), updateProgress);
-                Process.Start(new ProcessStartInfo(download) { UseShellExecute = true })?.Dispose();
+                var mirrorId = LocalFiles.ReadJsonString(request, "mirrorId");
+                var download = await _updates.DownloadAsync(Path.Combine(dataDirectory, "Updates"), updateProgress, mirrorId);
+                Process.Start(new ProcessStartInfo(download.Path) { UseShellExecute = true })?.Dispose();
                 return download;
             case "oauth-login":
                 _oauthCts?.Cancel();
