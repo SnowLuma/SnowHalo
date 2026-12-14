@@ -10,19 +10,28 @@
 
   const SKIP_SCRIPT_RE = /\/(?:workers\/|prism|diff_worker|audio_processor|page_agent_bundle|page_facade_bundle)/i;
 
-  function isLoopbackUrl(rawUrl) {
+  function parseLoopbackUrl(rawUrl) {
     try {
       const u = new URL(rawUrl);
-      return (u.protocol === 'https:' || u.protocol === 'http:') && LOOPBACK_HOSTS.has(u.hostname.toLowerCase());
-    } catch (_) {
-      return false;
-    }
+      if ((u.protocol === 'https:' || u.protocol === 'http:') && LOOPBACK_HOSTS.has(u.hostname.toLowerCase())) {
+        return u;
+      }
+    } catch (_) {}
+    return null;
   }
 
-  function isLocalJsRequest(details) {
+  function isLoopbackUrl(rawUrl) {
+    return parseLoopbackUrl(rawUrl) !== null;
+  }
+
+  function isLocalJsRequest(details, bridgePort) {
     if (!details || details.method !== 'GET' || details.resourceType !== 'script') return false;
-    if (!isLoopbackUrl(details.url) || SKIP_SCRIPT_RE.test(details.url)) return false;
-    return /\.(?:m?js)(?:$|\?)/i.test(details.url);
+    const u = parseLoopbackUrl(details.url);
+    if (!u) return false;
+    if (bridgePort > 0 && Number(u.port) === bridgePort) return false;
+    if (u.pathname === '/bundle') return false;
+    if (SKIP_SCRIPT_RE.test(u.pathname)) return false;
+    return /\.(?:m?js)$/i.test(u.pathname);
   }
 
   function allowOriginInCsp(csp, origin) {
@@ -302,13 +311,20 @@
       if (!ses || ses.__shI18nSessionWired) return;
       ses.__shI18nSessionWired = true;
 
-      const filter = { urls: ['https://127.0.0.1/*', 'https://localhost/*'] };
+      const filter = {
+        urls: [
+          'https://127.0.0.1/*',
+          'https://localhost/*',
+          'http://127.0.0.1/*',
+          'http://localhost/*'
+        ]
+      };
       const redirectResult = (port, url) => ({
         redirectURL: `http://127.0.0.1:${port}/bundle?u=${encodeURIComponent(url)}`
       });
 
       ses.webRequest?.onBeforeRequest?.(filter, (details, callback) => {
-        if (!isEnabled() || !isLocalJsRequest(details)) return callback({});
+        if (!isEnabled() || !isLocalJsRequest(details, serverPort)) return callback({});
         if (serverPort > 0) return callback(redirectResult(serverPort, details.url));
         ensureServer()
           .then((port) => callback(port > 0 && isEnabled() ? redirectResult(port, details.url) : {}))
