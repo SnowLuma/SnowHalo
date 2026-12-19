@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Net;
-using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Reflection;
@@ -13,11 +12,7 @@ using Microsoft.Win32;
 
 namespace SnowHalo;
 
-internal sealed class AppUpdates(
-    HttpClient? client = null,
-    Func<ProxyEndpointSettings>? getProxy = null,
-    string? mirrorsFilePath = null,
-    string? releasePublicKeyBase64 = null)
+internal sealed class AppUpdates(Func<ProxyEndpointSettings>? getProxy = null)
 {
     private const int ProbeSampleBytes = 256 * 1024;
     private const int ProbeTimeoutMs = 4000;
@@ -37,10 +32,9 @@ internal sealed class AppUpdates(
         Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) }
     };
 
-    private readonly HttpClient? _injectedClient = client;
     private readonly Func<ProxyEndpointSettings>? _getProxy = getProxy;
-    private readonly string _mirrorsFilePath = mirrorsFilePath ?? Path.Combine(AppContext.BaseDirectory, "update-mirrors.json");
-    private readonly string _releasePublicKeyBase64 = releasePublicKeyBase64 ?? Metadata("ReleasePublicKey");
+    private readonly string _mirrorsFilePath = Path.Combine(AppContext.BaseDirectory, "update-mirrors.json");
+    private readonly string _releasePublicKeyBase64 = Metadata("ReleasePublicKey");
     private readonly object _checkSync = new();
     private Task<Release?>? _inFlightCheck;
     private Release? _available;
@@ -98,12 +92,11 @@ internal sealed class AppUpdates(
 
     internal sealed record ApplyResult(string Mode, string Path);
 
-    public static void CleanupStaleFiles(string? updatesDirectory = null, string? appDirectory = null)
+    public static void CleanupStaleFiles(string? updatesDirectory = null)
     {
-        var dir = appDirectory ?? AppContext.BaseDirectory;
         try
         {
-            foreach (var old in Directory.EnumerateFiles(dir, "*.old.*", SearchOption.AllDirectories))
+            foreach (var old in Directory.EnumerateFiles(AppContext.BaseDirectory, "*.old.*", SearchOption.AllDirectories))
             {
                 try { File.Delete(old); } catch { }
             }
@@ -155,26 +148,21 @@ internal sealed class AppUpdates(
     }
 
     private HttpClient SelectClient(MirrorSource source, HttpClient? proxyClient) =>
-        _injectedClient ?? (source.Channel switch
+        source.Channel switch
         {
             MirrorChannel.Proxy => proxyClient ?? OfficialClient,
             MirrorChannel.PrefixMirror => DirectMirrorClient,
             _ => OfficialClient
-        });
+        };
 
-    private (HttpClient Client, bool DisposeAfterUse) AcquireClient(MirrorChannel channel, ProxyEndpointSettings? proxy)
-    {
-        if (_injectedClient is not null)
-            return (_injectedClient, false);
-
-        return channel switch
+    private (HttpClient Client, bool DisposeAfterUse) AcquireClient(MirrorChannel channel, ProxyEndpointSettings? proxy) =>
+        channel switch
         {
             MirrorChannel.Proxy when proxy is { Enabled: true } =>
                 (ProxyDiagnostics.CreateHttpClient(proxy, 15 * 60 * 1000, Program.AppName + "/" + CurrentVersion), true),
             MirrorChannel.PrefixMirror => (DirectMirrorClient, false),
             _ => (OfficialClient, false)
         };
-    }
 
     public Task<Release?> CheckAsync()
     {
@@ -198,7 +186,7 @@ internal sealed class AppUpdates(
         var apiSources = GetCandidateSources().Where(s => s.SupportsApi).ToArray();
 
         HttpClient? proxyClient = null;
-        if (_injectedClient is null && proxy is { Enabled: true })
+        if (proxy is { Enabled: true })
             proxyClient = ProxyDiagnostics.CreateHttpClient(proxy, MetadataTimeoutMs, Program.AppName + "/" + CurrentVersion);
 
         try
@@ -323,9 +311,6 @@ internal sealed class AppUpdates(
     private async Task<byte[]> FetchBytesLimitedAsync(HttpClient http, string url, int maxBytes, CancellationToken ct)
     {
         using var req = new HttpRequestMessage(HttpMethod.Get, url);
-        if (http.DefaultRequestHeaders.UserAgent.Count == 0)
-            req.Headers.UserAgent.ParseAdd(Program.AppName + "/" + CurrentVersion);
-
         using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
         resp.EnsureSuccessStatusCode();
         if (resp.Content.Headers.ContentLength is { } len && len > maxBytes)
@@ -358,7 +343,7 @@ internal sealed class AppUpdates(
         var proxy = _getProxy?.Invoke();
 
         HttpClient? proxyClient = null;
-        if (_injectedClient is null && proxy is { Enabled: true })
+        if (proxy is { Enabled: true })
             proxyClient = ProxyDiagnostics.CreateHttpClient(proxy, ProbeTimeoutMs, Program.AppName + "/" + CurrentVersion);
 
         try
@@ -413,8 +398,6 @@ internal sealed class AppUpdates(
         {
             var probeEnd = Math.Min(ProbeSampleBytes - 1, Math.Max(0, release.Size - 1));
             using var req = new HttpRequestMessage(HttpMethod.Get, url);
-            if (http.DefaultRequestHeaders.UserAgent.Count == 0)
-                req.Headers.UserAgent.ParseAdd(Program.AppName + "/" + CurrentVersion);
             req.Headers.Range = new RangeHeaderValue(0, probeEnd);
 
             using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
@@ -481,8 +464,6 @@ internal sealed class AppUpdates(
         try
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, source.BuildUrl(apiUrl));
-            if (http.DefaultRequestHeaders.UserAgent.Count == 0)
-                request.Headers.UserAgent.ParseAdd(Program.AppName + "/" + CurrentVersion);
             request.Headers.Accept.ParseAdd("application/vnd.github+json");
 
             using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
@@ -629,7 +610,7 @@ internal sealed class AppUpdates(
         }
     }
 
-    public async Task<ApplyResult> ApplyAsync(string updatesDirectory, string? targetDirectory = null, bool? installedOverride = null)
+    public async Task<ApplyResult> ApplyAsync(string updatesDirectory)
     {
         var release = _available ?? throw new UserError("请先检查并下载更新。");
         if (!release.SignatureVerified)
@@ -639,14 +620,13 @@ internal sealed class AppUpdates(
         if (!await IsVerifiedLocalFileAsync(packagePath, release))
             throw new UserError("更新包未找到或校验未通过，请重新下载。");
 
-        bool installed = installedOverride ?? Installed;
-        if (installed)
+        if (Installed)
         {
             Process.Start(new ProcessStartInfo(packagePath) { UseShellExecute = true })?.Dispose();
             return new ApplyResult("installer", packagePath);
         }
 
-        var targetDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(targetDirectory ?? AppContext.BaseDirectory));
+        var targetDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(AppContext.BaseDirectory));
         var stageDir = Path.Combine(updatesDirectory, $"stage-{release.Version}");
         if (Directory.Exists(stageDir)) Directory.Delete(stageDir, recursive: true);
         Directory.CreateDirectory(stageDir);
@@ -724,9 +704,6 @@ internal sealed class AppUpdates(
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(15));
         using var req = new HttpRequestMessage(HttpMethod.Get, source.BuildUrl(release.Url));
-        if (http.DefaultRequestHeaders.UserAgent.Count == 0)
-            req.Headers.UserAgent.ParseAdd(Program.AppName + "/" + CurrentVersion);
-
         using var response = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
         response.EnsureSuccessStatusCode();
 

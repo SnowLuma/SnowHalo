@@ -13,6 +13,7 @@ internal sealed partial class ManagerWindow : Form
 
     private readonly string _dataDirectory;
     private readonly DesktopRuntime _runtime;
+    private readonly CredentialWatcher _credentialWatcher;
     private readonly ManagerActions _actions;
     private readonly WebView2 _view = new() { Dock = DockStyle.Fill };
     private readonly NotifyIcon _tray;
@@ -30,6 +31,9 @@ internal sealed partial class ManagerWindow : Form
         var sandbox = new SandboxManager();
         _runtime = new DesktopRuntime(this, () => _actions?.Preferences.AntigravityExecutable);
         _runtime.StartObserving();
+        _credentialWatcher = new CredentialWatcher(this, accounts);
+        _credentialWatcher.Changed += (list, live) => Reply(new { type = "accounts", accounts = list, liveAccount = live });
+        _credentialWatcher.Start();
         AppUpdates.CleanupStaleFiles(Path.Combine(_dataDirectory, "Updates"));
         _actions = new ManagerActions(_dataDirectory, proxyStore, accounts, sandbox, _runtime, this,
             () => _backdrop.Attached, ApplyAppearance, ExitManager,
@@ -264,6 +268,7 @@ internal sealed partial class ManagerWindow : Form
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
+        _credentialWatcher.Dispose();
         _runtime.Dispose();
         _backdrop.Dispose();
         base.OnFormClosed(e);

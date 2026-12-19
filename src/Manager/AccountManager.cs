@@ -35,7 +35,6 @@ internal sealed record StoredAccountRecord(
     string Email,
     string Label,
     string AuthMethod,
-    string? InstallationId,
     JsonObject Credential,
     DateTimeOffset UpdatedAt,
     AccountQuotaSnapshot? Quota = null);
@@ -66,6 +65,7 @@ internal sealed class AccountManager(string dataDirectory)
     };
     private static readonly JsonSerializerOptions PrettyJsonOptions = new() { WriteIndented = true };
     private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _probeLocks = new();
+    private readonly object _storeLock = new();
     private string AccountsPath => Path.Combine(dataDirectory, "accounts.json");
 
     private static string AppStoragePath => Path.Combine(
@@ -124,23 +124,27 @@ internal sealed class AccountManager(string dataDirectory)
             var email = LocalFiles.ReadJsonString(credObj, "id_token_email") ?? LocalFiles.ReadJsonString(credObj, "email") ?? ReadEmailFromAppStorage();
             if (string.IsNullOrWhiteSpace(email)) return;
 
-            var accounts = ReadAccounts();
-            int idx = accounts.FindIndex(a => string.Equals(a.Email, email, StringComparison.OrdinalIgnoreCase));
             var liveTokens = OAuthClient.ExtractTokens(credObj);
             if (string.IsNullOrWhiteSpace(liveTokens.AccessToken) && string.IsNullOrWhiteSpace(liveTokens.RefreshToken))
                 return;
 
-            if (idx < 0)
+            lock (_storeLock)
             {
-                SaveFromRawJson(raw, null);
-                return;
-            }
+                var accounts = ReadAccounts();
+                int idx = accounts.FindIndex(a => string.Equals(a.Email, email, StringComparison.OrdinalIgnoreCase));
+                if (idx < 0)
+                {
+                    SaveFromRawJson(raw, null);
+                    return;
+                }
 
-            var storedTokens = OAuthClient.ExtractTokens(accounts[idx].Credential);
-            if (!string.Equals(storedTokens.RefreshToken, liveTokens.RefreshToken, StringComparison.Ordinal) ||
-                (!string.IsNullOrWhiteSpace(liveTokens.AccessToken) && string.IsNullOrWhiteSpace(storedTokens.AccessToken)))
-            {
-                SaveFromRawJson(raw, null);
+                var storedTokens = OAuthClient.ExtractTokens(accounts[idx].Credential);
+                if (!string.Equals(storedTokens.RefreshToken, liveTokens.RefreshToken, StringComparison.Ordinal) ||
+                    (!string.IsNullOrWhiteSpace(liveTokens.AccessToken) &&
+                     !string.Equals(storedTokens.AccessToken, liveTokens.AccessToken, StringComparison.Ordinal)))
+                {
+                    SaveFromRawJson(raw, null);
+                }
             }
         }
         catch { }
@@ -655,7 +659,6 @@ internal sealed class AccountManager(string dataDirectory)
             ?? ReadLiveAccount().Email
             ?? throw new UserError("凭据中未包含邮箱信息。");
         var method = LocalFiles.ReadJsonString(credObj, "auth_method") ?? LocalFiles.ReadJsonString(credObj, "type") ?? "oauth";
-        var installId = File.Exists(InstallationIdPath) ? LocalFiles.ReadText(InstallationIdPath).Trim() : null;
 
         var accounts = ReadAccounts();
         int idx = accounts.FindIndex(a => string.Equals(a.Email, email, StringComparison.OrdinalIgnoreCase));
@@ -667,11 +670,10 @@ internal sealed class AccountManager(string dataDirectory)
             {
                 Label = label,
                 AuthMethod = method,
-                InstallationId = installId ?? accounts[idx].InstallationId,
                 Credential = credObj,
                 UpdatedAt = DateTimeOffset.UtcNow
             }
-            : new StoredAccountRecord(Guid.NewGuid(), email, label, method, installId, credObj, DateTimeOffset.UtcNow);
+            : new StoredAccountRecord(Guid.NewGuid(), email, label, method, credObj, DateTimeOffset.UtcNow);
 
         if (idx >= 0) accounts[idx] = record;
         else accounts.Add(record);
@@ -704,11 +706,19 @@ internal sealed class AccountManager(string dataDirectory)
         catch { }
     }
 
-    private List<StoredAccountRecord> ReadAccounts() =>
-        File.Exists(AccountsPath)
-            ? LocalFiles.ReadJson<List<StoredAccountRecord>>(AccountsPath, JsonOptions) ?? []
-            : [];
+    private List<StoredAccountRecord> ReadAccounts()
+    {
+        lock (_storeLock)
+        {
+            return File.Exists(AccountsPath)
+                ? LocalFiles.ReadJson<List<StoredAccountRecord>>(AccountsPath, JsonOptions) ?? []
+                : [];
+        }
+    }
 
-    private void WriteAccounts(List<StoredAccountRecord> accounts) =>
-        LocalFiles.WriteText(AccountsPath, JsonSerializer.Serialize(accounts, JsonOptions));
+    private void WriteAccounts(List<StoredAccountRecord> accounts)
+    {
+        lock (_storeLock)
+            LocalFiles.WriteText(AccountsPath, JsonSerializer.Serialize(accounts, JsonOptions));
+    }
 }

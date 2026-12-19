@@ -220,11 +220,10 @@
     const max = parsed.max > 0 ? parsed.max : resolveModelMax(parsed.model);
     const used = Math.max(0, Number(parsed.used || 0));
     const model = parsed.model || activeModelName || '';
-    const summary = summaryByCascade[cid]?.summary || '';
     if (model) activeModelName = model;
     if (max > 0) activeModelMax = max;
 
-    usageByCascade.set(cid, { cid, summary, model, used, max, groups: parsed.groups });
+    usageByCascade.set(cid, { model, used, max, groups: parsed.groups });
   };
 
   const inspectTrajectoryPayload = (cid, payload) => {

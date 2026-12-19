@@ -1,8 +1,9 @@
-import type { Running } from './model';
+import type { AccountSummary, LiveAccount, Running } from './model';
 
 type EventData =
   | { type: 'window-state'; maximized: boolean; backdropAvailable: boolean }
   | { type: 'running'; running: Running }
+  | { type: 'accounts'; accounts: AccountSummary[]; liveAccount: LiveAccount }
   | { type: 'update-progress'; percent: number }
   | { type: 'protocol'; route: string };
 

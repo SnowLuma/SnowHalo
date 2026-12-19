@@ -11,9 +11,9 @@ internal static class CredentialVault
     private const int CredTypeGeneric = 1;
     private const int CredPersistLocalMachine = 2;
 
-    public static string? ReadGenericCredential(string target = AntigravityTarget)
+    public static string? ReadGenericCredential()
     {
-        if (!CredReadW(target, CredTypeGeneric, 0, out var credPtr))
+        if (!CredReadW(AntigravityTarget, CredTypeGeneric, 0, out var credPtr))
         {
             int err = Marshal.GetLastWin32Error();
             if (err == 1168 /* ERROR_NOT_FOUND */) return null;

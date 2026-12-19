@@ -1,4 +1,5 @@
 #include "WebContentsHook.h"
+#include "Shell.h"
 #include "../Common/ProxyConfig.h"
 #include <filesystem>
 #include <fstream>
@@ -62,7 +63,6 @@ struct RuntimeApi {
 };
 
 constexpr UINT_PTR TimerId = 0x53485743; // "SHWC"
-constexpr UINT MsgWebContentsWired = WM_APP + 1;
 RuntimeApi g_api;
 bool g_apiLoaded = false;
 bool g_installed = false;

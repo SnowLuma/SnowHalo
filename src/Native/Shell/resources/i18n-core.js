@@ -299,7 +299,7 @@
   }
 
   if (typeof module === 'object' && module.exports) {
-    module.exports = { createTranslator, installJsxHook };
+    module.exports = { createTranslator };
   } else if (globalThis.__SH_I18N_DICT__) {
     installJsxHook(globalThis.__SH_I18N_DICT__, true);
   }

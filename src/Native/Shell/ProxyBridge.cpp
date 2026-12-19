@@ -6,7 +6,6 @@
 #include "ProxyBridge.h"
 
 #include <atomic>
-#include <cctype>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -22,14 +21,13 @@ HANDLE g_acceptThread = nullptr;
 std::atomic<bool> g_running{false};
 std::atomic<uint16_t> g_port{0};
 
-bool SetSocketTimeouts(SOCKET s, const ProxyConfig& cfg) {
+void SetSocketTimeouts(SOCKET s, const ProxyConfig& cfg) {
     DWORD rcv = static_cast<DWORD>(cfg.recvTimeoutMs);
     DWORD snd = static_cast<DWORD>(cfg.sendTimeoutMs);
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&rcv), sizeof(rcv));
     setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&snd), sizeof(snd));
     BOOL nodelay = TRUE;
     setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
-    return true;
 }
 
 bool SendAll(SOCKET s, const char* data, size_t len) {
@@ -266,7 +264,7 @@ void HandleClient(SOCKET client) {
         if (lineEnd != std::string::npos) forwardHead.append(reqHead, lineEnd + 2, std::string::npos);
     }
 
-    SOCKET upstream = ConnectTcp(g_config.host, static_cast<uint16_t>(g_config.port), g_config);
+    SOCKET upstream = ConnectTcp(g_config.host, g_config.port, g_config);
     if (upstream == INVALID_SOCKET) {
         CloseWith502(client);
         return;

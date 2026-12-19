@@ -451,5 +451,5 @@
     return { sync, attachWebContents };
   }
 
-  module.exports = { createLocalizationBridge, buildBrowserPrelude };
+  module.exports = { createLocalizationBridge };
 })();

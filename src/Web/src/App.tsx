@@ -25,8 +25,6 @@ import type {
   ShortcutStatus,
   SnowHaloProxyConfig,
   State,
-  UpdateApplyResult,
-  UpdateDownloadResult,
   UpdateRelease
 } from './model';
 import { useOperations } from './operations';
@@ -113,10 +111,10 @@ export function App() {
       if (!update) return;
       if (downloadedVersion !== update.version) {
         setUpdatePercent(0);
-        await send<UpdateDownloadResult>('download-update', mirrorId ? { mirrorId } : undefined);
+        await send('download-update', mirrorId ? { mirrorId } : undefined);
         setDownloadedVersion(update.version);
       }
-      await send<UpdateApplyResult>('apply-update');
+      await send('apply-update');
     });
   }
 
@@ -139,6 +137,9 @@ export function App() {
       if (data.type === 'running' && (!latestRunning.current || data.running.version >= latestRunning.current.version)) {
         latestRunning.current = data.running;
         setState((prev) => prev && { ...prev, running: data.running });
+      }
+      if (data.type === 'accounts') {
+        setState((prev) => prev && { ...prev, accounts: data.accounts, liveAccount: data.liveAccount });
       }
       if (data.type === 'update-progress') setUpdatePercent(data.percent);
       if (data.type === 'protocol') {

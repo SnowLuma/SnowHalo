@@ -8,7 +8,7 @@ interface Props {
   busy: string | null;
   onSwitch(id: string): void;
   onProbeQuota(id: string): void;
-  onExport(id: string): void;
+  onExport(): void;
   onRename(account: AccountSummary): void;
   onDelete(id: string): void;
 }
@@ -61,7 +61,7 @@ export function AccountRow({
           >
             配额
           </ActionButton>
-          <ActionButton size="small" disabled={!!busy} onClick={() => onExport(acc.id)}>
+          <ActionButton size="small" disabled={!!busy} onClick={onExport}>
             导出
           </ActionButton>
           <ActionButton size="small" disabled={!!busy} onClick={() => onRename(acc)}>

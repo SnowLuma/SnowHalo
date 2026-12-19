@@ -19,28 +19,28 @@ export interface Running {
   totalMemoryMb?: number;
 }
 
-export interface ProxyEndpointSettings {
+interface ProxyEndpointSettings {
   enabled: boolean;
   type: 'socks5' | 'http';
   host: string;
   port: number;
 }
 
-export interface TimeoutSettings {
+interface TimeoutSettings {
   connect: number;
   send: number;
   recv: number;
 }
 
-export interface RoutingSettings {
+interface RoutingSettings {
   use_default_private: boolean;
 }
 
-export interface ProxyRulesSettings {
+interface ProxyRulesSettings {
   routing: RoutingSettings;
 }
 
-export interface ExtensionSettings {
+interface ExtensionSettings {
   markdown_context_menu: boolean;
   context_display: boolean;
   hide_voice_buttons?: boolean;
@@ -62,7 +62,7 @@ export interface ModelQuotaInfo {
   resetTime: string | null;
 }
 
-export interface QuotaBucketInfo {
+interface QuotaBucketInfo {
   bucketId: string;
   window: string;
   label: string;
@@ -137,7 +137,7 @@ export interface SandboxStatus {
   geminiConfigPath: string;
 }
 
-export interface UpdateMirrorProbe {
+interface UpdateMirrorProbe {
   id: string;
   name: string;
   verified: boolean;
@@ -156,17 +156,6 @@ export interface UpdateRelease {
   signatureVerified?: boolean;
   recommendedMirrorId?: string | null;
   mirrors?: UpdateMirrorProbe[] | null;
-}
-
-export interface UpdateDownloadResult {
-  path: string;
-  mirrorId: string;
-  mirrorName: string;
-}
-
-export interface UpdateApplyResult {
-  mode: 'installer' | 'portable';
-  path: string;
 }
 
 export interface Preferences {
@@ -188,7 +177,7 @@ export interface ShortcutStatus {
 
 export type Appearance = Pick<Preferences, 'transparentBackground' | 'backgroundTransparency'>;
 
-export interface TraceHop {
+interface TraceHop {
   name: string;
   detail: string;
   latencyMs: number;
@@ -207,7 +196,7 @@ export interface NetworkTraceResult {
   hops: TraceHop[];
 }
 
-export interface TimeAnalyticsSnapshot {
+interface TimeAnalyticsSnapshot {
   total24h: number;
   total7d: number;
   hourly24: number[];
@@ -238,7 +227,7 @@ export interface ProxyProbeResult {
   message: string;
 }
 
-export interface EgressIpResult {
+interface EgressIpResult {
   ok: boolean;
   via: string;
   ip: string;
@@ -251,7 +240,7 @@ export interface EgressIpResult {
   error: string | null;
 }
 
-export interface LayerCheckResult {
+interface LayerCheckResult {
   state: 'ok' | 'blocked' | 'inconclusive';
   reason: string;
   detail: string;

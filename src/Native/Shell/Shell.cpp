@@ -14,7 +14,6 @@ namespace fs = std::filesystem;
 namespace {
 constexpr wchar_t SinkClass[] = L"SnowHalo.Shell.Events";
 constexpr wchar_t SinkTitle[] = L"SnowHalo.Shell.Main";
-constexpr UINT MsgWebContentsWired = WM_APP + 1;
 
 HMODULE g_selfModule = nullptr;
 HANDLE g_workerThread = nullptr;

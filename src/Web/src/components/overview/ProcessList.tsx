@@ -20,9 +20,6 @@ export function ProcessList({ processes }: Props) {
     if (collapsed[p.pid]) hiddenDepth = p.depth;
   }
 
-  const hasChildren = (index: number) =>
-    index + 1 < visible.length && visible[index + 1].depth > visible[index].depth;
-
   const isTreeParent = (p: ProcessSnapshot) => {
     const idx = processes.indexOf(p);
     return idx >= 0 && idx + 1 < processes.length && processes[idx + 1].depth > p.depth;
@@ -39,10 +36,9 @@ export function ProcessList({ processes }: Props) {
         </div>
       ) : (
         <div className="proc-tree">
-          {visible.map((p, idx) => {
+          {visible.map((p) => {
             const parentCapable = isTreeParent(p);
             const isCollapsed = !!collapsed[p.pid];
-            void hasChildren(idx);
             return (
               <div className="proc-node" key={p.pid} style={{ '--depth': p.depth } as CSSProperties}>
                 <div className="proc-node-left">

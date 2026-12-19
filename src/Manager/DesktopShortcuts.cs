@@ -94,7 +94,7 @@ internal sealed class DesktopShortcuts(string desktopDir)
         catch (COMException) { return false; }
     }
 
-    private static string BuildArgs(string? proxyConfigPath = null) =>
+    private static string BuildArgs(string proxyConfigPath) =>
         string.IsNullOrWhiteSpace(proxyConfigPath) ? "" : $"--config \"{Path.TrimEndingDirectorySeparator(proxyConfigPath)}\"";
 
     private static string ResolveIcon(string? clientExecutable) =>

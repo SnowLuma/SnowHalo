@@ -80,6 +80,5 @@ internal sealed class WindowBackdrop : IDisposable
     private interface ICompositorDesktopInterop
     {
         void CreateDesktopWindowTarget(IntPtr window, [MarshalAs(UnmanagedType.Bool)] bool topmost, out IntPtr target);
-        void EnsureOnThread(uint threadId);
     }
 }

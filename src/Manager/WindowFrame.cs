@@ -73,9 +73,7 @@ internal sealed partial class ManagerWindow
         base.OnHandleDestroyed(e);
     }
 
-    private int EffectiveTransparency => _actions.EffectiveTransparency;
-
-    private void ApplyAppearance() => _backdrop.SetTransparency(EffectiveTransparency);
+    private void ApplyAppearance() => _backdrop.SetTransparency(_actions.EffectiveTransparency);
 
     private static bool TryReadTransparency(JsonElement request, out int value)
     {
@@ -154,7 +152,7 @@ internal sealed partial class ManagerWindow
             var enabled = AcrylicRequested ? 1 : 0;
             if (DwmSetWindowAttribute(window, DwmUseHostBackdropBrush, in enabled, sizeof(int)) >= 0 && enabled != 0)
             {
-                try { _backdrop.Attach(window, EffectiveTransparency); }
+                try { _backdrop.Attach(window, _actions.EffectiveTransparency); }
                 catch (COMException) { _backdrop.Detach(); }
             }
             else _backdrop.Detach();

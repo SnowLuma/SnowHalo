@@ -19,10 +19,7 @@ internal sealed record RoutingSettings(
     [property: JsonPropertyName("use_default_private")] bool UseDefaultPrivate = true);
 
 internal sealed record ProxyRulesSettings(
-    RoutingSettings? Routing = null)
-{
-    public RoutingSettings EffectiveRouting => Routing ?? new RoutingSettings();
-}
+    RoutingSettings? Routing = null);
 
 internal sealed record ExtensionSettings(
     [property: JsonPropertyName("markdown_context_menu")] bool MarkdownContextMenu = true,
@@ -174,7 +171,7 @@ internal sealed class ProxyConfigStore(string dataDirectory)
                 Math.Clamp(timeout.Connect, 500, 60000),
                 Math.Clamp(timeout.Send, 500, 60000),
                 Math.Clamp(timeout.Recv, 500, 60000)),
-            ProxyRules = rules with { Routing = rules.EffectiveRouting },
+            ProxyRules = rules with { Routing = rules.Routing ?? new RoutingSettings() },
             Extensions = cfg.Extensions ?? new ExtensionSettings()
         };
     }

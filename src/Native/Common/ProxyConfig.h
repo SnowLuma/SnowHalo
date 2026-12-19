@@ -6,7 +6,6 @@
 #include <cstdint>
 #include <fstream>
 #include <string>
-#include <vector>
 
 namespace SnowHalo {
 
@@ -16,7 +15,6 @@ struct ProxyConfig {
     std::string host;
     uint16_t port = 0;
 
-    int connectTimeoutMs = 5000;
     int sendTimeoutMs = 5000;
     int recvTimeoutMs = 5000;
 
@@ -94,7 +92,6 @@ inline ProxyConfig LoadProxyConfig(const std::wstring& path = GetDefaultProxyCon
     }
 
     if (auto t = root.Get("timeout"); t && t->kind == Json::Kind::Object) {
-        cfg.connectTimeoutMs = (std::max)(500, t->Int("connect", cfg.connectTimeoutMs));
         cfg.sendTimeoutMs = (std::max)(500, t->Int("send", cfg.sendTimeoutMs));
         cfg.recvTimeoutMs = (std::max)(500, t->Int("recv", cfg.recvTimeoutMs));
     }

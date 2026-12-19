@@ -65,7 +65,6 @@ export function OverviewPage({
           <button
             type="button"
             className="profile-field-link"
-            style={{ fontSize: 'clamp(24px, 2.8vw, 36px)', fontWeight: 540, letterSpacing: '-.03em' }}
             onClick={() => onNavigateTab('sandbox')}
           >
             {PRESET_TITLES[effectiveLevel] ?? effectiveLevel}

@@ -131,7 +131,7 @@ internal static class AntigravityDesktop
             memMb);
     }
 
-    private sealed record RawProc(int Pid, int ParentPid, string ExeName, string BaseName);
+    private sealed record RawProc(int Pid, int ParentPid, string BaseName);
 
     private static long SumProcessMemoryMb(List<RawProc> all)
     {
@@ -254,9 +254,8 @@ internal static class AntigravityDesktop
             if (!Process32FirstW(snap, ref pe)) return list;
             do
             {
-                string exe = pe.szExeFile ?? "";
-                string baseName = Path.GetFileNameWithoutExtension(exe);
-                list.Add(new RawProc((int)pe.th32ProcessID, (int)pe.th32ParentProcessID, exe, baseName));
+                string baseName = Path.GetFileNameWithoutExtension(pe.szExeFile ?? "");
+                list.Add(new RawProc((int)pe.th32ProcessID, (int)pe.th32ParentProcessID, baseName));
             } while (Process32NextW(snap, ref pe));
         }
         finally { CloseHandle(snap); }
