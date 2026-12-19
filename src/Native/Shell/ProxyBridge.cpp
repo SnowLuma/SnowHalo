@@ -18,6 +18,7 @@ INIT_ONCE g_initOnce = INIT_ONCE_STATIC_INIT;
 ProxyConfig g_config;
 SOCKET g_listenSock = INVALID_SOCKET;
 HANDLE g_acceptThread = nullptr;
+HANDLE g_stopEvent = nullptr;
 std::atomic<bool> g_running{false};
 std::atomic<uint16_t> g_port{0};
 
@@ -187,32 +188,106 @@ void RelayBidirectional(SOCKET a, SOCKET b) {
     setsockopt(a, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&zero), sizeof(zero));
     setsockopt(b, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&zero), sizeof(zero));
 
-    WSAPOLLFD fds[2]{};
-    fds[0].fd = a;
-    fds[1].fd = b;
-    char buf[16384];
-    bool aOpen = true, bOpen = true;
+    WSAEVENT evA = WSACreateEvent();
+    WSAEVENT evB = WSACreateEvent();
+    if (evA == WSA_INVALID_EVENT || evB == WSA_INVALID_EVENT) {
+        if (evA != WSA_INVALID_EVENT) WSACloseEvent(evA);
+        if (evB != WSA_INVALID_EVENT) WSACloseEvent(evB);
+        return;
+    }
 
-    while (aOpen && bOpen && g_running.load(std::memory_order_relaxed)) {
-        fds[0].events = POLLRDNORM;
-        fds[1].events = POLLRDNORM;
-        fds[0].revents = 0;
-        fds[1].revents = 0;
-        int rc = WSAPoll(fds, 2, 1000);
-        if (rc < 0) break;
-        if (rc == 0) continue;
-
-        if (fds[0].revents & (POLLRDNORM | POLLHUP | POLLERR)) {
-            int n = recv(a, buf, sizeof(buf), 0);
-            if (n <= 0) { shutdown(b, SD_SEND); aOpen = false; }
-            else if (!SendAll(b, buf, static_cast<size_t>(n))) break;
+    auto flushPending = [](SOCKET dst, std::string& pending, bool& ok) {
+        while (!pending.empty()) {
+            int sent = send(dst, pending.data(), static_cast<int>(pending.size()), 0);
+            if (sent > 0) {
+                pending.erase(0, static_cast<size_t>(sent));
+            } else if (sent == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK) {
+                return;
+            } else {
+                ok = false;
+                return;
+            }
         }
-        if (fds[1].revents & (POLLRDNORM | POLLHUP | POLLERR)) {
-            int n = recv(b, buf, sizeof(buf), 0);
-            if (n <= 0) { shutdown(a, SD_SEND); bOpen = false; }
-            else if (!SendAll(a, buf, static_cast<size_t>(n))) break;
+    };
+
+    char buf[16384];
+    std::string aToB, bToA;
+    bool aReadOpen = true, bReadOpen = true, ok = true;
+
+    auto updateSelect = [&](SOCKET s, WSAEVENT ev, bool readOpen, bool wantWrite) {
+        long mask = 0;
+        if (readOpen) mask |= FD_READ | FD_CLOSE;
+        if (wantWrite) mask |= FD_WRITE;
+        WSAEventSelect(s, ev, mask);
+    };
+
+    updateSelect(a, evA, true, false);
+    updateSelect(b, evB, true, false);
+
+    HANDLE waits[3]{evA, evB, g_stopEvent};
+    DWORD waitCount = g_stopEvent ? 3 : 2;
+
+    while (ok && (aReadOpen || bReadOpen || !aToB.empty() || !bToA.empty()) &&
+           g_running.load(std::memory_order_relaxed)) {
+        updateSelect(a, evA, aReadOpen && aToB.empty(), !bToA.empty());
+        updateSelect(b, evB, bReadOpen && bToA.empty(), !aToB.empty());
+
+        DWORD wr = WSAWaitForMultipleEvents(waitCount, waits, FALSE, WSA_INFINITE, FALSE);
+        if (wr == WSA_WAIT_FAILED || (g_stopEvent && wr == WSA_WAIT_EVENT_0 + 2)) break;
+
+        for (int idx = 0; idx < 2 && ok; ++idx) {
+            SOCKET src = idx == 0 ? a : b;
+            SOCKET dst = idx == 0 ? b : a;
+            WSAEVENT ev = idx == 0 ? evA : evB;
+            std::string& outBuf = idx == 0 ? aToB : bToA;
+            std::string& inPending = idx == 0 ? bToA : aToB;
+            bool& readOpen = idx == 0 ? aReadOpen : bReadOpen;
+
+            WSANETWORKEVENTS net{};
+            if (WSAEnumNetworkEvents(src, ev, &net) == SOCKET_ERROR) {
+                ok = false;
+                break;
+            }
+
+            if ((net.lNetworkEvents & FD_WRITE) && !inPending.empty()) {
+                flushPending(src, inPending, ok);
+                if (inPending.empty()) {
+                    bool otherOpen = idx == 0 ? bReadOpen : aReadOpen;
+                    if (!otherOpen) shutdown(src, SD_SEND);
+                }
+            }
+
+            if (ok && readOpen && outBuf.empty() && (net.lNetworkEvents & (FD_READ | FD_CLOSE))) {
+                for (;;) {
+                    int n = recv(src, buf, sizeof(buf), 0);
+                    if (n > 0) {
+                        outBuf.append(buf, static_cast<size_t>(n));
+                        flushPending(dst, outBuf, ok);
+                        if (!ok || !outBuf.empty()) break;
+                    } else if (n == 0) {
+                        readOpen = false;
+                        if (outBuf.empty()) shutdown(dst, SD_SEND);
+                        break;
+                    } else if (WSAGetLastError() == WSAEWOULDBLOCK) {
+                        if (net.lNetworkEvents & FD_CLOSE) {
+                            readOpen = false;
+                            if (outBuf.empty()) shutdown(dst, SD_SEND);
+                        }
+                        break;
+                    } else {
+                        readOpen = false;
+                        if (outBuf.empty()) shutdown(dst, SD_SEND);
+                        break;
+                    }
+                }
+            }
         }
     }
+
+    WSAEventSelect(a, nullptr, 0);
+    WSAEventSelect(b, nullptr, 0);
+    WSACloseEvent(evA);
+    WSACloseEvent(evB);
 }
 
 void CloseWith502(SOCKET client, SOCKET upstream = INVALID_SOCKET) {
@@ -327,6 +402,9 @@ DWORD WINAPI AcceptLoop(LPVOID) {
         SOCKET client = accept(s, nullptr, nullptr);
         if (client == INVALID_SOCKET) {
             if (!g_running.load(std::memory_order_relaxed)) break;
+            int err = WSAGetLastError();
+            if (err == WSAENOTSOCK || err == WSAEINVAL || err == WSANOTINITIALISED || err == WSAEINTR) break;
+            if (g_stopEvent && WaitForSingleObject(g_stopEvent, 50) == WAIT_OBJECT_0) break;
             continue;
         }
         PTP_WORK work = CreateThreadpoolWork(ClientWork, reinterpret_cast<PVOID>(static_cast<ULONG_PTR>(client)), nullptr);
@@ -362,6 +440,7 @@ BOOL CALLBACK InitBridgeOnce(PINIT_ONCE, PVOID param, PVOID*) {
         return TRUE;
     }
 
+    g_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     g_listenSock = s;
     g_running.store(true, std::memory_order_release);
     g_port.store(ntohs(addr.sin_port), std::memory_order_release);
@@ -381,6 +460,7 @@ uint16_t EnsureRunning(const ProxyConfig& config) {
 void Shutdown() {
     g_running.store(false, std::memory_order_release);
     g_port.store(0, std::memory_order_release);
+    if (g_stopEvent) SetEvent(g_stopEvent);
     SOCKET s = static_cast<SOCKET>(reinterpret_cast<ULONG_PTR>(
         InterlockedExchangePointer(reinterpret_cast<void* volatile*>(&g_listenSock), reinterpret_cast<void*>(static_cast<ULONG_PTR>(INVALID_SOCKET)))));
     if (s != INVALID_SOCKET) closesocket(s);
@@ -390,6 +470,8 @@ void Shutdown() {
         WaitForSingleObject(thr, 2000);
         CloseHandle(thr);
     }
+    HANDLE ev = InterlockedExchangePointer(&g_stopEvent, nullptr);
+    if (ev) CloseHandle(ev);
 }
 
 } // namespace SnowHalo::ProxyBridge

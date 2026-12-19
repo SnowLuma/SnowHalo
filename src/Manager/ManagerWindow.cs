@@ -9,6 +9,7 @@ internal sealed partial class ManagerWindow : Form
 {
     private const string HostName = "snowhalo.local";
     private const string StartPage = "https://" + HostName + "/index.html";
+    private static readonly string WwwRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "wwwroot"));
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     private readonly string _dataDirectory;
@@ -34,7 +35,8 @@ internal sealed partial class ManagerWindow : Form
         _credentialWatcher = new CredentialWatcher(this, accounts);
         _credentialWatcher.Changed += (list, live) => Reply(new { type = "accounts", accounts = list, liveAccount = live });
         _credentialWatcher.Start();
-        AppUpdates.CleanupStaleFiles(Path.Combine(_dataDirectory, "Updates"));
+        var updatesDir = Path.Combine(_dataDirectory, "Updates");
+        _ = Task.Run(() => AppUpdates.CleanupStaleFiles(updatesDir));
         _actions = new ManagerActions(_dataDirectory, proxyStore, accounts, sandbox, _runtime, this,
             () => _backdrop.Attached, ApplyAppearance, ExitManager,
             new Progress<int>(percent => Reply(new { type = "update-progress", percent })));
@@ -136,9 +138,8 @@ internal sealed partial class ManagerWindow : Form
         }
         else
         {
-            var wwwroot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "wwwroot"));
-            var candidate = Path.GetFullPath(Path.Combine(wwwroot, relative.Replace('/', Path.DirectorySeparatorChar)));
-            if (candidate.StartsWith(wwwroot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            var candidate = Path.GetFullPath(Path.Combine(WwwRoot, relative.Replace('/', Path.DirectorySeparatorChar)));
+            if (candidate.StartsWith(WwwRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
                 fullPath = candidate;
         }
 

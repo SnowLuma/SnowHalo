@@ -198,7 +198,12 @@ internal static class DesktopLocator
             StartPosition = FormStartPosition.Manual;
             Bounds = _bounds;
 
-            _timer.Tick += (_, _) => RenderFrame();
+            _timer.Interval = DelayMs;
+            _timer.Tick += (_, _) =>
+            {
+                if (_timer.Interval != 16) _timer.Interval = 16;
+                RenderFrame();
+            };
             _timer.Start();
         }
 

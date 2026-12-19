@@ -17,38 +17,27 @@ void WaitForParentExit(DWORD parentPid) {
     CloseHandle(process);
 }
 
-void WaitForExecutableUnlock(const fs::path& exePath) {
-    for (int i = 0; i < 40; ++i) {
-        if (!fs::exists(exePath)) return;
-        HANDLE file = CreateFileW(exePath.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (file != INVALID_HANDLE_VALUE) {
-            CloseHandle(file);
-            return;
-        }
-        Sleep(250);
-    }
-}
-
 DWORD ReplaceFile(const fs::path& src, const fs::path& dst) {
-    for (int attempt = 0; attempt < 8; ++attempt) {
+    static constexpr DWORD kBackoffMs[] = {10, 25};
+    for (int attempt = 0; attempt <= static_cast<int>(std::size(kBackoffMs)); ++attempt) {
         if (CopyFileW(src.c_str(), dst.c_str(), FALSE)) return ERROR_SUCCESS;
         DWORD err = GetLastError();
-        if (attempt < 7 && (err == ERROR_SHARING_VIOLATION || err == ERROR_ACCESS_DENIED)) {
-            Sleep(250);
+        if (err != ERROR_SHARING_VIOLATION && err != ERROR_ACCESS_DENIED) return err;
+
+        // Immediately try rename-aside fallback before waiting
+        auto stamp = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        fs::path backup = dst;
+        backup += L".old." + std::to_wstring(stamp);
+        if (MoveFileExW(dst.c_str(), backup.c_str(), MOVEFILE_REPLACE_EXISTING) &&
+            CopyFileW(src.c_str(), dst.c_str(), FALSE)) {
+            return ERROR_SUCCESS;
+        }
+        if (attempt < static_cast<int>(std::size(kBackoffMs))) {
+            Sleep(kBackoffMs[attempt]);
             continue;
         }
-        if ((err == ERROR_SHARING_VIOLATION || err == ERROR_ACCESS_DENIED) && fs::exists(dst)) {
-            auto stamp = std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::system_clock::now().time_since_epoch()).count();
-            fs::path backup = dst;
-            backup += L".old." + std::to_wstring(stamp);
-            if (MoveFileExW(dst.c_str(), backup.c_str(), MOVEFILE_REPLACE_EXISTING) &&
-                CopyFileW(src.c_str(), dst.c_str(), FALSE)) {
-                return ERROR_SUCCESS;
-            }
-            return GetLastError();
-        }
-        return err;
+        return GetLastError();
     }
     return ERROR_GEN_FAILURE;
 }
@@ -82,7 +71,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 
     WaitForParentExit(parentPid);
     fs::path exePath = targetDir / L"SnowHalo.exe";
-    WaitForExecutableUnlock(exePath);
 
     std::error_code ec;
     fs::create_directories(targetDir, ec);

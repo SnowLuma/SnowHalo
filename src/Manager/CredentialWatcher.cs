@@ -78,9 +78,7 @@ internal sealed class CredentialWatcher : IDisposable
         LiveAccountInfo live;
         try
         {
-            _accounts.EnsureLiveAccountCaptured();
-            list = _accounts.ListAccounts();
-            live = _accounts.ReadLiveAccount();
+            (live, list) = _accounts.SyncAndGetSnapshot(currentRaw, useProvidedRaw: true);
         }
         catch { return; }
 

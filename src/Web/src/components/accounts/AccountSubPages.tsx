@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ActionButton } from '../common/ActionButton';
 import { LineInput } from '../common/LineInput';
 import { SectionBlock } from '../common/SectionBlock';
@@ -67,6 +67,11 @@ export function ExportAccountSubPage({
   onBack(): void;
 }) {
   const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => () => {
+    if (timerRef.current !== null) clearTimeout(timerRef.current);
+  }, []);
 
   return (
     <SubPage
@@ -79,7 +84,11 @@ export function ExportAccountSubPage({
           onClick={() => {
             void navigator.clipboard.writeText(json);
             setCopied(true);
-            setTimeout(() => setCopied(false), 1800);
+            if (timerRef.current !== null) clearTimeout(timerRef.current);
+            timerRef.current = window.setTimeout(() => {
+              timerRef.current = null;
+              setCopied(false);
+            }, 1800);
           }}
         >
           {copied ? '已复制' : '复制 JSON'}

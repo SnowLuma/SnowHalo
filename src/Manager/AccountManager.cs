@@ -66,6 +66,7 @@ internal sealed class AccountManager(string dataDirectory)
     private static readonly JsonSerializerOptions PrettyJsonOptions = new() { WriteIndented = true };
     private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _probeLocks = new();
     private readonly object _storeLock = new();
+    private List<StoredAccountRecord>? _cachedAccounts;
     private string AccountsPath => Path.Combine(dataDirectory, "accounts.json");
 
     private static string AppStoragePath => Path.Combine(
@@ -76,28 +77,21 @@ internal sealed class AccountManager(string dataDirectory)
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
         ".gemini", "antigravity", "installation_id");
 
-    public LiveAccountInfo ReadLiveAccount()
+    public LiveAccountInfo ReadLiveAccount() => ParseLiveAccount(CredentialVault.ReadGenericCredential());
+
+    public (LiveAccountInfo Live, List<AccountSummaryView> Accounts) SyncAndGetSnapshot(string? liveRaw = null, bool useProvidedRaw = false)
     {
-        var raw = CredentialVault.ReadGenericCredential();
-        string? email = null;
-        string? method = null;
-        bool hasRefresh = false;
-
-        if (!string.IsNullOrWhiteSpace(raw) && JsonNode.Parse(raw) is JsonObject credObj)
-        {
-            email = LocalFiles.ReadJsonString(credObj, "id_token_email") ?? LocalFiles.ReadJsonString(credObj, "email");
-            method = LocalFiles.ReadJsonString(credObj, "auth_method") ?? LocalFiles.ReadJsonString(credObj, "type");
-            hasRefresh = !string.IsNullOrWhiteSpace(OAuthClient.ExtractTokens(credObj).RefreshToken);
-        }
-
-        email ??= ReadEmailFromAppStorage();
-        string? installId = File.Exists(InstallationIdPath) ? LocalFiles.ReadText(InstallationIdPath).Trim() : null;
-        return new LiveAccountInfo(!string.IsNullOrWhiteSpace(raw), email, method, hasRefresh, installId);
+        var raw = useProvidedRaw ? liveRaw : CredentialVault.ReadGenericCredential();
+        var (live, credObj) = ParseLiveAccountWithCred(raw);
+        if (credObj is not null)
+            CaptureLiveCredential(raw!, credObj, live.Email);
+        return (live, ListAccounts(live));
     }
 
-    public List<AccountSummaryView> ListAccounts()
+    public List<AccountSummaryView> ListAccounts() => ListAccounts(ReadLiveAccount());
+
+    private List<AccountSummaryView> ListAccounts(LiveAccountInfo live)
     {
-        var live = ReadLiveAccount();
         var accounts = ReadAccounts();
         return accounts.Select(a =>
         {
@@ -106,6 +100,62 @@ internal sealed class AccountManager(string dataDirectory)
                 string.Equals(live.Email, a.Email, StringComparison.OrdinalIgnoreCase);
             return new AccountSummaryView(a.Id, a.Email, a.Label, a.AuthMethod, isCurrent, hasRefresh, a.UpdatedAt, a.Quota);
         }).OrderByDescending(a => a.IsCurrent).ThenByDescending(a => a.UpdatedAt).ToList();
+    }
+
+    private static LiveAccountInfo ParseLiveAccount(string? raw) => ParseLiveAccountWithCred(raw).Live;
+
+    private static (LiveAccountInfo Live, JsonObject? CredObj) ParseLiveAccountWithCred(string? raw)
+    {
+        string? email = null;
+        string? method = null;
+        bool hasRefresh = false;
+        JsonObject? credObj = null;
+
+        if (!string.IsNullOrWhiteSpace(raw))
+        {
+            try
+            {
+                if (JsonNode.Parse(raw) is JsonObject parsed)
+                {
+                    credObj = parsed;
+                    email = LocalFiles.ReadJsonString(credObj, "id_token_email") ?? LocalFiles.ReadJsonString(credObj, "email");
+                    method = LocalFiles.ReadJsonString(credObj, "auth_method") ?? LocalFiles.ReadJsonString(credObj, "type");
+                    hasRefresh = !string.IsNullOrWhiteSpace(OAuthClient.ExtractTokens(credObj).RefreshToken);
+                }
+            }
+            catch { }
+        }
+
+        email ??= ReadEmailFromAppStorage();
+        string? installId = File.Exists(InstallationIdPath) ? LocalFiles.ReadText(InstallationIdPath).Trim() : null;
+        return (new LiveAccountInfo(!string.IsNullOrWhiteSpace(raw), email, method, hasRefresh, installId), credObj);
+    }
+
+    private void CaptureLiveCredential(string raw, JsonObject credObj, string? email)
+    {
+        if (string.IsNullOrWhiteSpace(email)) return;
+        var liveTokens = OAuthClient.ExtractTokens(credObj);
+        if (string.IsNullOrWhiteSpace(liveTokens.AccessToken) && string.IsNullOrWhiteSpace(liveTokens.RefreshToken))
+            return;
+
+        lock (_storeLock)
+        {
+            var accounts = ReadAccounts();
+            int idx = accounts.FindIndex(a => string.Equals(a.Email, email, StringComparison.OrdinalIgnoreCase));
+            if (idx < 0)
+            {
+                SaveFromRawJson(raw, null);
+                return;
+            }
+
+            var storedTokens = OAuthClient.ExtractTokens(accounts[idx].Credential);
+            if (!string.Equals(storedTokens.RefreshToken, liveTokens.RefreshToken, StringComparison.Ordinal) ||
+                (!string.IsNullOrWhiteSpace(liveTokens.AccessToken) &&
+                 !string.Equals(storedTokens.AccessToken, liveTokens.AccessToken, StringComparison.Ordinal)))
+            {
+                SaveFromRawJson(raw, null);
+            }
+        }
     }
 
     public async Task<AccountSummaryView> OAuthLoginAsync(ProxyEndpointSettings proxy, CancellationToken ct)
@@ -118,36 +168,9 @@ internal sealed class AccountManager(string dataDirectory)
     {
         var raw = CredentialVault.ReadGenericCredential();
         if (string.IsNullOrWhiteSpace(raw)) return;
-        try
-        {
-            if (JsonNode.Parse(raw) is not JsonObject credObj) return;
-            var email = LocalFiles.ReadJsonString(credObj, "id_token_email") ?? LocalFiles.ReadJsonString(credObj, "email") ?? ReadEmailFromAppStorage();
-            if (string.IsNullOrWhiteSpace(email)) return;
-
-            var liveTokens = OAuthClient.ExtractTokens(credObj);
-            if (string.IsNullOrWhiteSpace(liveTokens.AccessToken) && string.IsNullOrWhiteSpace(liveTokens.RefreshToken))
-                return;
-
-            lock (_storeLock)
-            {
-                var accounts = ReadAccounts();
-                int idx = accounts.FindIndex(a => string.Equals(a.Email, email, StringComparison.OrdinalIgnoreCase));
-                if (idx < 0)
-                {
-                    SaveFromRawJson(raw, null);
-                    return;
-                }
-
-                var storedTokens = OAuthClient.ExtractTokens(accounts[idx].Credential);
-                if (!string.Equals(storedTokens.RefreshToken, liveTokens.RefreshToken, StringComparison.Ordinal) ||
-                    (!string.IsNullOrWhiteSpace(liveTokens.AccessToken) &&
-                     !string.Equals(storedTokens.AccessToken, liveTokens.AccessToken, StringComparison.Ordinal)))
-                {
-                    SaveFromRawJson(raw, null);
-                }
-            }
-        }
-        catch { }
+        var (live, credObj) = ParseLiveAccountWithCred(raw);
+        if (credObj is not null)
+            CaptureLiveCredential(raw, credObj, live.Email);
     }
 
     public AccountSummaryView ImportAccount(string jsonInput, string? customLabel = null)
@@ -710,15 +733,19 @@ internal sealed class AccountManager(string dataDirectory)
     {
         lock (_storeLock)
         {
-            return File.Exists(AccountsPath)
+            _cachedAccounts ??= File.Exists(AccountsPath)
                 ? LocalFiles.ReadJson<List<StoredAccountRecord>>(AccountsPath, JsonOptions) ?? []
                 : [];
+            return [.. _cachedAccounts];
         }
     }
 
     private void WriteAccounts(List<StoredAccountRecord> accounts)
     {
         lock (_storeLock)
-            LocalFiles.WriteText(AccountsPath, JsonSerializer.Serialize(accounts, JsonOptions));
+        {
+            _cachedAccounts = [.. accounts];
+            LocalFiles.WriteText(AccountsPath, JsonSerializer.Serialize(_cachedAccounts, JsonOptions));
+        }
     }
 }

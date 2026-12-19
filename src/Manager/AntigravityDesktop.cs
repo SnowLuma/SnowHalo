@@ -344,30 +344,27 @@ internal static class AntigravityDesktop
     public static async Task StopAllAsync()
     {
         var targets = new List<Process>();
-        foreach (var proc in Process.GetProcesses())
+        foreach (var raw in SnapshotAllProcesses())
         {
-            bool match = false;
-            try
-            {
-                match = proc.ProcessName.Equals("Antigravity", StringComparison.OrdinalIgnoreCase)
-                    || IsLanguageServerName(proc.ProcessName);
-            }
+            if (!raw.BaseName.Equals("Antigravity", StringComparison.OrdinalIgnoreCase)
+                && !IsLanguageServerName(raw.BaseName))
+                continue;
+            try { targets.Add(Process.GetProcessById(raw.Pid)); }
             catch { }
-            if (match) targets.Add(proc);
-            else proc.Dispose();
         }
 
         foreach (var proc in targets)
         {
-            try
-            {
-                proc.Kill(entireProcessTree: true);
-                await proc.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
-            }
+            try { proc.Kill(entireProcessTree: true); }
+            catch { }
+        }
+
+        await Task.WhenAll(targets.Select(async proc =>
+        {
+            try { await proc.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)); }
             catch { }
             finally { proc.Dispose(); }
-        }
-        await Task.Delay(300);
+        }));
     }
 
     public static void NotifyShellUpdate()

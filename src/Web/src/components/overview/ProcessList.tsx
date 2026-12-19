@@ -10,20 +10,19 @@ interface Props {
 export function ProcessList({ processes }: Props) {
   const [collapsed, setCollapsed] = useState<Record<number, boolean>>({});
 
-  // Hide descendants of collapsed nodes
-  const visible: ProcessSnapshot[] = [];
+  // Hide descendants of collapsed nodes and compute hasChildren in one O(n) pass
+  const visible: Array<{ proc: ProcessSnapshot; hasChildren: boolean }> = [];
   let hiddenDepth = Number.POSITIVE_INFINITY;
-  for (const p of processes) {
+  for (let i = 0; i < processes.length; i++) {
+    const p = processes[i];
     if (p.depth <= hiddenDepth) hiddenDepth = Number.POSITIVE_INFINITY;
     if (p.depth > hiddenDepth) continue;
-    visible.push(p);
+    visible.push({
+      proc: p,
+      hasChildren: i + 1 < processes.length && processes[i + 1].depth > p.depth
+    });
     if (collapsed[p.pid]) hiddenDepth = p.depth;
   }
-
-  const isTreeParent = (p: ProcessSnapshot) => {
-    const idx = processes.indexOf(p);
-    return idx >= 0 && idx + 1 < processes.length && processes[idx + 1].depth > p.depth;
-  };
 
   const injectedCount = processes.filter((p) => p.injected).length;
 
@@ -36,8 +35,7 @@ export function ProcessList({ processes }: Props) {
         </div>
       ) : (
         <div className="proc-tree">
-          {visible.map((p) => {
-            const parentCapable = isTreeParent(p);
+          {visible.map(({ proc: p, hasChildren: parentCapable }) => {
             const isCollapsed = !!collapsed[p.pid];
             return (
               <div className="proc-node" key={p.pid} style={{ '--depth': p.depth } as CSSProperties}>

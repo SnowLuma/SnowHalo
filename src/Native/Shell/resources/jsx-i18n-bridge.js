@@ -89,15 +89,36 @@
     let cachedPrelude = '';
     let cachedTranslator = null;
     let dictMtimeMs = -1;
+    let dictDirty = true;
+    let dictWatched = false;
     let patcherFn = null;
 
-    const ensureResources = () => {
+    const watchAssets = () => {
+      if (dictWatched) return;
+      dictWatched = true;
       try {
-        if (!fs.existsSync(corePath) || !fs.existsSync(dictPath)) return;
+        const watcher = fs.watch(assetsDir, (_event, fileName) => {
+          if (!fileName || fileName === 'i18n-zh-cn.json' || fileName === 'i18n-core.js') {
+            dictDirty = true;
+            if (fileName === 'i18n-core.js') cachedCoreSrc = '';
+          }
+        });
+        watcher.unref?.();
+      } catch (_) {}
+    };
+
+    const ensureResources = () => {
+      if (!dictDirty && cachedTranslator) return;
+      watchAssets();
+      try {
         if (!cachedCoreSrc) cachedCoreSrc = fs.readFileSync(corePath, 'utf8');
         const st = fs.statSync(dictPath);
-        if (st.mtimeMs === dictMtimeMs) return;
+        if (st.mtimeMs === dictMtimeMs && cachedTranslator) {
+          dictDirty = false;
+          return;
+        }
         dictMtimeMs = st.mtimeMs;
+        dictDirty = false;
         const dictText = fs.readFileSync(dictPath, 'utf8');
         cachedTranslator = require(corePath).createTranslator(JSON.parse(dictText));
         cachedPrelude = buildBrowserPrelude(cachedCoreSrc, dictText);
@@ -253,10 +274,10 @@
               fs.renameSync(tmp, cacheFile);
             } catch (_) {}
           }
-          if (memoryPatched.size >= 16) memoryPatched.clear();
+          if (memoryPatched.size >= 16) memoryPatched.delete(memoryPatched.keys().next().value);
           memoryPatched.set(hash, entry);
         }
-        if (urlCache.size >= 16) urlCache.clear();
+        if (urlCache.size >= 16) urlCache.delete(urlCache.keys().next().value);
         urlCache.set(targetUrl, entry);
       }
 
@@ -376,8 +397,22 @@
       if (wantEnabled && wc.session) attachSession(wc.session);
 
       if (wc.isLoadingMainFrame?.()) {
-        const state = syncState.get(wc);
-        if (!state || state.retries < 30) scheduleSync(wc, 300);
+        let state = syncState.get(wc);
+        if (!state) {
+          state = { reloads: 0, targetState: null, retries: 0, timer: null, waitLoad: false };
+          syncState.set(wc, state);
+        }
+        if (!state.waitLoad) {
+          state.waitLoad = true;
+          const onDone = () => {
+            state.waitLoad = false;
+            wc.removeListener?.('did-finish-load', onDone);
+            wc.removeListener?.('did-fail-load', onDone);
+            syncWebContents(wc, isEnabled());
+          };
+          wc.once?.('did-finish-load', onDone);
+          wc.once?.('did-fail-load', onDone);
+        }
         return;
       }
 

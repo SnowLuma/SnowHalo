@@ -51,8 +51,11 @@ internal sealed partial class ManagerWindow
         }
     }
 
-    private static bool AcrylicRequested => OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22621) &&
-        !SystemInformation.HighContrast && new Windows.UI.ViewManagement.UISettings().AdvancedEffectsEnabled;
+    private static readonly Windows.UI.ViewManagement.UISettings? UiSettings =
+        OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22621) ? new() : null;
+
+    private static bool AcrylicRequested =>
+        UiSettings is not null && !SystemInformation.HighContrast && UiSettings.AdvancedEffectsEnabled;
 
     protected override void OnHandleCreated(EventArgs e)
     {

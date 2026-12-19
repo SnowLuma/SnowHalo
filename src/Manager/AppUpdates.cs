@@ -36,13 +36,16 @@ internal sealed class AppUpdates(Func<ProxyEndpointSettings>? getProxy = null)
     private readonly string _mirrorsFilePath = Path.Combine(AppContext.BaseDirectory, "update-mirrors.json");
     private readonly string _releasePublicKeyBase64 = Metadata("ReleasePublicKey");
     private readonly object _checkSync = new();
+    private readonly object _mirrorsSync = new();
+    private MirrorSource[]? _cachedMirrors;
+    private DateTime _cachedMirrorsMtime;
     private Task<Release?>? _inFlightCheck;
     private Release? _available;
 
     public static string CurrentVersion { get; } = typeof(AppUpdates).Assembly
         .GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0];
 
-    public static bool Installed => new[] { Registry.CurrentUser, Registry.LocalMachine }.Any(hive =>
+    public static bool Installed { get; } = new[] { Registry.CurrentUser, Registry.LocalMachine }.Any(hive =>
     {
         using var key = hive.OpenSubKey($@"Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{Metadata("InstallerId")}}}_is1");
         return key?.GetValue("InstallLocation") is string directory && string.Equals(
@@ -115,11 +118,20 @@ internal sealed class AppUpdates(Func<ProxyEndpointSettings>? getProxy = null)
         if (!File.Exists(_mirrorsFilePath))
             throw new UserError("缺少更新镜像配置文件 update-mirrors.json。");
 
-        var parsed = JsonSerializer.Deserialize<MirrorSource[]>(File.ReadAllText(_mirrorsFilePath), MirrorJsonOptions);
-        if (parsed is null || parsed.Length == 0)
-            throw new UserError("更新镜像配置文件 update-mirrors.json 为空或格式无效。");
+        var mtime = File.GetLastWriteTimeUtc(_mirrorsFilePath);
+        lock (_mirrorsSync)
+        {
+            if (_cachedMirrors is not null && mtime == _cachedMirrorsMtime)
+                return _cachedMirrors;
 
-        return parsed;
+            var parsed = JsonSerializer.Deserialize<MirrorSource[]>(File.ReadAllText(_mirrorsFilePath), MirrorJsonOptions);
+            if (parsed is null || parsed.Length == 0)
+                throw new UserError("更新镜像配置文件 update-mirrors.json 为空或格式无效。");
+
+            _cachedMirrors = parsed;
+            _cachedMirrorsMtime = mtime;
+            return parsed;
+        }
     }
 
     private static HttpClient CreatePooledClient(bool useSystemProxy)

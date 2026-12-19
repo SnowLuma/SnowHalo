@@ -201,11 +201,7 @@ internal sealed class ManagerActions(
     private async Task<object> StateAsync()
     {
         var proxyTask = Task.Run(() => proxyStore.Read());
-        var accountTask = Task.Run(() =>
-        {
-            accountManager.EnsureLiveAccountCaptured();
-            return (Live: accountManager.ReadLiveAccount(), List: accountManager.ListAccounts());
-        });
+        var accountTask = Task.Run(() => accountManager.SyncAndGetSnapshot());
         var sandboxTask = Task.Run(() => sandboxManager.GetStatus());
         var runtimeTask = runtime.RefreshAsync();
         var traceTask = Task.Run(() => ProxyDiagnostics.ReadCachedTrace(dataDirectory));

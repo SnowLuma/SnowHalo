@@ -110,18 +110,21 @@ BOOL CALLBACK FindWindows(HWND hwnd, LPARAM param) {
 void Discover() {
     Search found;
     EnumWindows(FindWindows, reinterpret_cast<LPARAM>(&found));
-    if (g_mainWindow != found.main) {
+    bool changed = g_mainWindow != found.main;
+    if (changed) {
         SnowHalo::WebContentsHook::Reset();
         g_mainWindow = found.main;
     }
     if (!g_mainWindow) return;
-    SnowHalo::WebContentsHook::SyncConfig(
-        g_config.markdownContextMenu,
-        g_config.contextDisplay,
-        g_config.hideVoiceButtons,
-        g_config.chineseLocalization);
+    if (changed) {
+        SnowHalo::WebContentsHook::SyncConfig(
+            g_config.markdownContextMenu,
+            g_config.contextDisplay,
+            g_config.hideVoiceButtons,
+            g_config.chineseLocalization);
+    }
     SnowHalo::WebContentsHook::Install(g_mainWindow, g_sink);
-    SignalShellChangedEvent();
+    if (changed) SignalShellChangedEvent();
 }
 
 void CALLBACK OnWindow(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG object, LONG child, DWORD, DWORD) {
@@ -129,8 +132,13 @@ void CALLBACK OnWindow(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG object, LONG 
     if (hwnd != g_mainWindow) {
         if ((event == EVENT_OBJECT_CREATE || event == EVENT_OBJECT_SHOW) &&
             GetAncestor(hwnd, GA_ROOT) == hwnd &&
+            !GetWindow(hwnd, GW_OWNER) &&
             (!g_mainWindow || !IsWindowVisible(g_mainWindow))) {
-            Discover();
+            wchar_t cls[64]{};
+            if (GetClassNameW(hwnd, cls, ARRAYSIZE(cls)) && !wcscmp(cls, L"Chrome_WidgetWin_1") &&
+                GetWindowTextLengthW(hwnd) > 0) {
+                Discover();
+            }
         }
         return;
     }

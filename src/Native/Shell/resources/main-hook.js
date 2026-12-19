@@ -116,16 +116,16 @@
 
     const revealPath = (target) => {
       if (!target) return;
-      try {
-        const st = fs.statSync(target);
-        if (st.isDirectory()) shell.openPath(target).catch(() => {});
-        else shell.showItemInFolder(target);
-      } catch (_) {
-        const parent = path.dirname(target);
-        try {
-          if (fs.statSync(parent).isDirectory()) shell.openPath(parent).catch(() => {});
-        } catch (_) {}
-      }
+      fs.promises.stat(target).then(
+        (st) => (st.isDirectory() ? shell.openPath(target).catch(() => {}) : shell.showItemInFolder(target)),
+        () => {
+          const parent = path.dirname(target);
+          fs.promises.stat(parent).then(
+            (pst) => { if (pst.isDirectory()) shell.openPath(parent).catch(() => {}); },
+            () => {}
+          );
+        }
+      );
     };
 
     const handleCommand = (wc, cmd) => {
@@ -179,7 +179,8 @@
       return { mode: 'fixed_servers', proxyRules, proxyBypassRules: bypassParts.join(';') };
     };
 
-    let lastProxyKey = JSON.stringify(buildElectronProxyConfig());
+    let lastProxyCfg = buildElectronProxyConfig();
+    let lastProxyKey = JSON.stringify(lastProxyCfg);
     let hasRuntimeProxyOverride = false;
 
     const applyProxyToSession = async (ses, proxyCfg) => {
@@ -192,6 +193,7 @@
         const proxyCfg = buildElectronProxyConfig();
         const nextKey = JSON.stringify(proxyCfg);
         if (nextKey === lastProxyKey) return;
+        lastProxyCfg = proxyCfg;
         lastProxyKey = nextKey;
         hasRuntimeProxyOverride = true;
         const targets = new Set();
@@ -234,7 +236,7 @@
 
     app.on('session-created', (ses) => {
       if (hasRuntimeProxyOverride) {
-        void applyProxyToSession(ses, buildElectronProxyConfig());
+        void applyProxyToSession(ses, lastProxyCfg);
       }
     });
 

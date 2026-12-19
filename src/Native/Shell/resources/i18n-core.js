@@ -212,7 +212,7 @@
       if (cached !== undefined) return cached;
 
       const result = resolve(raw, scope);
-      if (cache.size >= CACHE_LIMIT) cache.clear();
+      if (cache.size >= CACHE_LIMIT) cache.delete(cache.keys().next().value);
       cache.set(cacheKey, result);
       return result;
     };

@@ -48,19 +48,25 @@ internal sealed class SandboxManager
         {
             try
             {
-                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                var files = new DirectoryInfo(convDir)
-                    .EnumerateFiles()
-                    .Where(f => f.Extension.Equals(".db", StringComparison.OrdinalIgnoreCase)
-                             || f.Extension.Equals(".pb", StringComparison.OrdinalIgnoreCase))
-                    .OrderByDescending(f => f.LastWriteTimeUtc);
+                var cutoffUtc = nowLocalDate.AddDays(-6).ToUniversalTime();
+                var latestByStem = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
 
-                foreach (var f in files)
+                foreach (var f in new DirectoryInfo(convDir).EnumerateFiles())
                 {
-                    var key = Path.GetFileNameWithoutExtension(f.Name);
-                    if (!seen.Add(key)) continue;
+                    if (!f.Extension.Equals(".db", StringComparison.OrdinalIgnoreCase)
+                        && !f.Extension.Equals(".pb", StringComparison.OrdinalIgnoreCase))
+                        continue;
 
                     var mtimeUtc = f.LastWriteTimeUtc;
+                    if (mtimeUtc < cutoffUtc) continue;
+
+                    var key = Path.GetFileNameWithoutExtension(f.Name);
+                    if (!latestByStem.TryGetValue(key, out var existing) || mtimeUtc > existing)
+                        latestByStem[key] = mtimeUtc;
+                }
+
+                foreach (var mtimeUtc in latestByStem.Values)
+                {
                     var ageHours = (nowUtc - mtimeUtc).TotalHours;
                     if (ageHours is >= 0 and < 24)
                     {

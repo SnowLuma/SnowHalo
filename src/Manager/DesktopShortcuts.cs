@@ -41,7 +41,7 @@ internal sealed class DesktopShortcuts(string desktopDir)
             File.Delete(temporary);
             NotifyDesktop();
         }
-        return Inspect(proxyConfigPath, clientExecutable);
+        return new ShortcutStatus(true, false, target);
     }
 
     public ShortcutStatus Remove()
@@ -80,16 +80,26 @@ internal sealed class DesktopShortcuts(string desktopDir)
     public string? Find()
     {
         if (!Directory.Exists(desktopDir)) return null;
-        var expected = Path.Combine(desktopDir, LinkFileName);
-        if (File.Exists(expected) && IsOwned(expected)) return expected;
-        return Directory.EnumerateFiles(desktopDir, "*.lnk").FirstOrDefault(IsOwned);
+        object shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", throwOnError: true)!)!;
+        try
+        {
+            var expected = Path.Combine(desktopDir, LinkFileName);
+            if (File.Exists(expected) && IsOwned(shell, expected)) return expected;
+            return Directory.EnumerateFiles(desktopDir, "*.lnk").FirstOrDefault(path => IsOwned(shell, path));
+        }
+        finally
+        {
+            Marshal.FinalReleaseComObject(shell);
+        }
     }
 
-    private static bool IsOwned(string path)
+    private static bool IsOwned(object shell, string path)
     {
         try
         {
-            return WithLink(path, link => string.Equals((string)link.Description, LinkTag, StringComparison.Ordinal));
+            object link = ((dynamic)shell).CreateShortcut(path);
+            try { return string.Equals((string)((dynamic)link).Description, LinkTag, StringComparison.Ordinal); }
+            finally { Marshal.FinalReleaseComObject(link); }
         }
         catch (COMException) { return false; }
     }

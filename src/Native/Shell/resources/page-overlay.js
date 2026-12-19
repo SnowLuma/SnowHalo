@@ -264,6 +264,11 @@
         scheduleContextRefresh('', 300);
       }
 
+      const promise = origFetch.apply(this, arguments);
+      const isParse = PARSE_METHODS.has(method);
+      const isBump = !isParse && BUMP_METHODS.has(method);
+      if (!isParse && !isBump) return promise;
+
       let reqCid = '';
       if (typeof init?.body === 'string' && init.body.includes('cascadeId')) {
         try {
@@ -271,11 +276,6 @@
           if (reqCid) lastCascadeId = reqCid;
         } catch (_) {}
       }
-
-      const promise = origFetch.apply(this, arguments);
-      const isParse = PARSE_METHODS.has(method);
-      const isBump = !isParse && BUMP_METHODS.has(method);
-      if (!isParse && !isBump) return promise;
 
       promise.then((resp) => {
         if (!resp?.ok) return;
@@ -820,16 +820,25 @@
       for (const n of m.addedNodes) {
         if (n.nodeType !== 1) continue;
         if (n.id === 'snowhalo-popover' || n.id === 'snowhalo-ctx-menu' || n.dataset?.shTools === '1') continue;
-        if (n.closest?.('[data-sh-tools="1"]')) continue;
-        if (n.classList?.contains('agy-composer-footer') || n.querySelector?.('.agy-composer-footer:not(:has([data-sh-tools="1"]))')) {
-          return true;
+        if (n.classList?.contains('agy-composer-footer')) {
+          if (!n.querySelector('[data-sh-tools="1"]')) return true;
+          continue;
+        }
+        if (!n.firstElementChild) continue;
+        const footers = n.getElementsByClassName?.('agy-composer-footer');
+        if (!footers?.length) continue;
+        for (let i = 0; i < footers.length; i++) {
+          if (!footers[i].querySelector('[data-sh-tools="1"]')) return true;
         }
       }
     }
     return false;
   };
 
-  const obs = new MutationObserver((mutations) => { if (hasNewFooter(mutations)) scheduleSync(); });
+  const obs = new MutationObserver((mutations) => {
+    if (syncTimer) return;
+    if (hasNewFooter(mutations)) scheduleSync();
+  });
   obs.observe(document.documentElement, { childList: true, subtree: true });
 
   syncComposerControls();
