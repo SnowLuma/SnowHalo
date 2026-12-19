@@ -112,11 +112,15 @@ internal sealed class ManagerActions(
                 var restart = request.TryGetProperty("restart", out var rs) && rs.ValueKind is JsonValueKind.True or JsonValueKind.False
                     ? rs.GetBoolean()
                     : Preferences.RestartOnSwitch;
+                accountManager.EnsureAccountExists(swId);
+                bool shouldRestart = restart && runtime.Status.Running;
+                if (shouldRestart)
+                    await runtime.StopAsync();
                 var email = accountManager.SwitchAccount(swId);
-                if (restart && runtime.Status.Running)
+                if (shouldRestart)
                 {
                     proxyStore.SaveLaunchConfig(Preferences.AntigravityExecutable);
-                    await runtime.RestartAsync(proxyStore.ProxyConfigPath);
+                    await runtime.StartAsync(proxyStore.ProxyConfigPath);
                 }
                 return new { email, accounts = accountManager.ListAccounts(), live = accountManager.ReadLiveAccount() };
             case "set-restart-on-switch":

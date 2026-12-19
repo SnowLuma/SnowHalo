@@ -180,6 +180,8 @@ internal sealed class AccountManager(string dataDirectory)
             ["id_token_email"] = email,
             ["writer_id"] = LocalFiles.ReadJsonString(root, "writer_id") ?? Guid.NewGuid().ToString("D")
         };
+        if (root["unified"] is JsonValue unifiedVal && unifiedVal.TryGetValue<bool>(out var isUnified) && isUnified)
+            normalized["unified"] = true;
         return SaveFromRawJson(normalized.ToJsonString(), customLabel);
     }
 
@@ -209,11 +211,20 @@ internal sealed class AccountManager(string dataDirectory)
         _probeLocks.TryRemove(accountId, out _);
     }
 
+    public void EnsureAccountExists(Guid accountId)
+    {
+        if (ReadAccounts().Find(a => a.Id == accountId) is null)
+            throw new UserError("找不到指定的账号记录。");
+    }
+
     public string SwitchAccount(Guid accountId)
     {
         var entry = ReadAccounts().Find(a => a.Id == accountId)
             ?? throw new UserError("找不到指定的账号记录。");
-        CredentialVault.WriteGenericCredential(CredentialVault.AntigravityTarget, "antigravity", entry.Credential.ToJsonString());
+        CredentialVault.WriteGenericCredential(
+            CredentialVault.AntigravityTarget,
+            CredentialVault.AntigravityUserName,
+            entry.Credential.ToJsonString());
         UpdateAppStorageEmail(entry.Email);
         return entry.Email;
     }
@@ -317,7 +328,7 @@ internal sealed class AccountManager(string dataDirectory)
 
         var live = ReadLiveAccount();
         if (live.SignedIn && string.Equals(live.Email, entry.Email, StringComparison.OrdinalIgnoreCase))
-            CredentialVault.WriteGenericCredential(CredentialVault.AntigravityTarget, "antigravity", entry.Credential.ToJsonString());
+            CredentialVault.WriteGenericCredential(CredentialVault.AntigravityTarget, CredentialVault.AntigravityUserName, entry.Credential.ToJsonString());
 
         return refreshed.AccessToken!;
     }
@@ -331,7 +342,7 @@ internal sealed class AccountManager(string dataDirectory)
         var refreshed = await OAuthClient.TryRefreshAsync(liveObj, proxy);
         if (!refreshed.Ok) return pair.AccessToken;
 
-        CredentialVault.WriteGenericCredential(CredentialVault.AntigravityTarget, "antigravity", liveObj.ToJsonString());
+        CredentialVault.WriteGenericCredential(CredentialVault.AntigravityTarget, CredentialVault.AntigravityUserName, liveObj.ToJsonString());
         return refreshed.AccessToken;
     }
 

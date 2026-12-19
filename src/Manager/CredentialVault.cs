@@ -6,7 +6,8 @@ namespace SnowHalo;
 
 internal static class CredentialVault
 {
-    public const string AntigravityTarget = "gemini:antigravity";
+    public const string AntigravityTarget = "gemini:antigravity-unified";
+    public const string AntigravityUserName = "antigravity-unified";
     private const int CredTypeGeneric = 1;
     private const int CredPersistLocalMachine = 2;
 
